@@ -4,6 +4,7 @@
  * is read from the account, not from a separate screen.
  */
 import React, { useState } from 'react';
+import qrcode from 'qrcode-generator';
 import { api, useAccount, can, useLoad, date, ago, initials } from './core';
 import {
   Button, Field, Input, Select, Textarea, Card, PageHeader, DL, ListView, Modal, Pill, Callout, Empty,
@@ -216,6 +217,12 @@ function MemberModal({ member, catalogue, buyer, onClose, onDone }) {
   );
 }
 
+/* The two-step key as a QR code, drawn here: the key never leaves the page. */
+function QrCode({ text }) {
+  const src = React.useMemo(() => { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createDataURL(5, 4); }, [text]);
+  return <img src={src} alt="QR code for your authenticator app" width={200} height={200} style={{ display: 'block', imageRendering: 'pixelated', background: '#fff', borderRadius: 8, margin: '8px 0' }} />;
+}
+
 export function AccountSecurity() {
   const account = useAccount();
   if (account.user && account.user.demo) {
@@ -247,6 +254,17 @@ function AccountSecurityForms({ account }) {
     <>
       <PageHeader icon="user" title="Account & security">{account.user.email}</PageHeader>
       <ErrorBox error={error} />
+      {account.staff && (account.user.mfaEnabled ? (
+        <Callout tone="info" title="You are Limen admin">
+          Two-step sign-in is on, so the admin portal is open to you. <a className="pf-btn sm primary" href="/admin">Open the admin portal</a>
+        </Callout>
+      ) : (
+        <Callout tone="warn" title="One step before the admin portal opens">
+          The Limen admin portal needs two-step sign-in. Under "Two-step sign-in" below, press "Set up two-step sign-in",
+          scan the QR code with an authenticator app on your phone (Google Authenticator, Microsoft Authenticator or similar),
+          and type the six-digit code it shows. No email or SMS is sent for this. Then save your recovery codes and open the portal.
+        </Callout>
+      ))}
       {!account.user.emailVerified && (
         <Callout tone="warn" title="Confirm your email address">
           We sent a link when you signed up. <Button size="sm" busy={busy === 'verify'} onClick={() => run('verify', async () => { await api.post('/api/auth/resend-verification'); toast('A new link is on its way'); })}>Send it again</Button>
@@ -268,7 +286,7 @@ function AccountSecurityForms({ account }) {
             <>
               <Callout tone="warn" title="Save these recovery codes now">Each works once if you lose your phone. They will not be shown again.</Callout>
               <div className="pf-codes">{codes.map((c) => <span key={c}>{c}</span>)}</div>
-              <div className="pf-row end" style={{ marginTop: 12 }}><Button variant="primary" onClick={() => window.location.reload()}>I have saved them</Button></div>
+              <div className="pf-row end" style={{ marginTop: 12 }}><Button variant="primary" onClick={() => (account.staff ? window.location.assign('/admin') : window.location.reload())}>{account.staff ? 'I have saved them, open the admin portal' : 'I have saved them'}</Button></div>
             </>
           ) : account.user.mfaEnabled ? (
             <>
@@ -278,7 +296,9 @@ function AccountSecurityForms({ account }) {
             </>
           ) : mfa ? (
             <>
-              <p className="small">Add this key to Google Authenticator, Microsoft Authenticator, 1Password or any TOTP app, then enter the six-digit code it shows.</p>
+              <p className="small">Scan this with Google Authenticator, Microsoft Authenticator, 1Password or any authenticator app on your phone, then enter the six-digit code it shows. No email or SMS is sent.</p>
+              <QrCode text={mfa.otpauth} />
+              <p className="small muted">Cannot scan? Type this key into the app instead:</p>
               <div className="pf-codebox">{mfa.secret.match(/.{1,4}/g).join(' ')}</div>
               <p className="small muted"><a href={mfa.otpauth}>Open in an authenticator app on this device</a></p>
               <Field label="Code from the app"><Input inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} /></Field>

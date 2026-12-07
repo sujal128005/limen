@@ -172,8 +172,9 @@ export default function AdminApp() {
       return (
         <div className="pf adm-gate">
           <Callout tone="warn" title="Turn on two-step sign-in first">
-            <p>The admin portal needs two-step sign-in on your account. Turn it on, then come back.</p>
-            <p><a className="pf-btn primary" href="/account">Open account security</a></p>
+            <p>The admin portal needs two-step sign-in on your account. It uses a six-digit code from an authenticator app on your phone (Google Authenticator or similar); no email or SMS is sent.</p>
+            <p>On the next page, press "Set up two-step sign-in", scan the QR code, enter the code, save your recovery codes, and you are brought back here.</p>
+            <p><a className="pf-btn primary" href="/account">Turn on two-step sign-in</a></p>
           </Callout>
         </div>
       );

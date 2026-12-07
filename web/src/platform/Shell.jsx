@@ -87,6 +87,7 @@ export function AccountMenu({ account, compact }) {
           </div>
           {org && org.kind === 'buyer' && <a role="menuitem" href="/">Sourcing desk</a>}
           {org && org.kind === 'supplier' && <a role="menuitem" {...linkProps('/supplier')}>Supplier portal</a>}
+          {account.staff && <a role="menuitem" href="/admin">Limen admin portal</a>}
           <a role="menuitem" {...linkProps('/settings/account')}>Account & security</a>
           <a role="menuitem" {...linkProps('/settings/team')}>Team</a>
           <a role="menuitem" {...linkProps('/settings/company')}>Company profile</a>
