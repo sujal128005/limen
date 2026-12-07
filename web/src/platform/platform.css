@@ -655,3 +655,7 @@ a.pf-kpi:hover { border-color: var(--pine-line); }
 .ob-error b { display: block; font-size: 14.5px; color: var(--crimson); }
 .ob-error span { font-size: 14px; line-height: 1.5; }
 .ob-link.plain { color: var(--pine); padding: 0; text-decoration: underline; font-size: inherit; }
+
+/* Admin portal sign-in (AdminAuth.jsx): the company sign-in frame, marked ADMIN. */
+.adm-auth-tag { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; color: #0E2420; background: #F2B680; border-radius: 999px; padding: 3px 9px; margin-left: 4px; }
+.adm-auth .pf-auth-art::after { background: radial-gradient(circle, rgba(242,182,128,.22), transparent 62%); }

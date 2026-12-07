@@ -5,6 +5,7 @@ import './platform/platform.css';
 import { api, usePath, navigate, match, AccountContext } from './platform/core';
 import { ToastHost, Spinner } from './platform/ui';
 import { Login, Forgot, Reset, VerifyEmail, Invite, landingFor } from './platform/Auth';
+import { AdminLogin, AdminSetup } from './platform/AdminAuth';
 import { Privacy, Terms, NotFound } from './Legal';
 import { Onboarding, VerificationStatus } from './platform/Onboarding';
 import { screenMode, RESPONSIVE_PATHS } from './screen';
@@ -26,7 +27,7 @@ import { CompanyProfile, Team, AccountSecurity, AuditLog } from './platform/Sett
  * so the supplier portal never pays for its weight.
  */
 
-const PUBLIC = { '/login': Login, '/forgot-password': Forgot, '/reset-password': Reset, '/verify-email': VerifyEmail, '/invite': Invite, '/privacy': Privacy, '/terms': Terms, '/signup': Onboarding };
+const PUBLIC = { '/login': Login, '/forgot-password': Forgot, '/reset-password': Reset, '/verify-email': VerifyEmail, '/invite': Invite, '/privacy': Privacy, '/terms': Terms, '/signup': Onboarding, '/admin/login': AdminLogin, '/admin/setup': AdminSetup };
 
 const read = (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* private mode */ } };
@@ -143,6 +144,7 @@ function Root() {
     // Signed-in people asking for the sign-in page are sent to their work,
     // except for the links that must work for anyone (reset, verify, invite).
     if (me.signedIn && (path === '/login' || path === '/signup')) { navigate(landingFor(me), { replace: true }); return null; }
+    if (me.signedIn && me.staff && path === '/admin/login') { navigate('/admin', { replace: true }); return null; }
     const Page = PUBLIC[path];
     return <ToastHost><Page /></ToastHost>;
   }
@@ -150,7 +152,7 @@ function Root() {
   if (path === '/app') { window.location.replace(landingFor(me)); return null; }
   if (!KNOWN(path)) return <NotFound />;
   if (isAdminPath(path)) {
-    if (!me.signedIn) { navigate(`/login?next=${encodeURIComponent(path)}`, { replace: true }); return null; }
+    if (!me.signedIn) { navigate(`/admin/login?next=${encodeURIComponent(path)}`, { replace: true }); return null; }
     return <AdminLoader />;
   }
   if (SIGNED_IN_PAGES[path]) {

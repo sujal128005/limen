@@ -102,7 +102,7 @@ function Frame({ staff, path, children }) {
   }, []);
   async function signOut() {
     try { await api.post('/api/auth/logout'); } catch (_) { /* signed out either way */ }
-    window.location.assign('/login');
+    window.location.assign('/admin/login');
   }
   const items = NAV.filter((n) => staff.sections.includes(n.id));
   const on = (n) => (n.exact ? path === n.to : path === n.to || path.startsWith(`${n.to}/`));

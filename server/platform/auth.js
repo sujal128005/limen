@@ -96,7 +96,7 @@ function publicOrg(o) {
  */
 const orgActive = (o) => !!o && o.status !== 'closed' && !o.suspension;
 
-function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplierDemo }) {
+function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplierDemo, isStaffEmail }) {
   /* ------------------------------------------------------ session store */
 
   async function createSession(req, res, user, orgId) {
@@ -254,6 +254,8 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
       orgs: list.map(({ org: o, membership: m }) => ({ ...publicOrg(o), role: m.role, desk: m.desk || null })),
       desk: deskTokenFor(account),
       ...(suspended.length ? { suspendedOrgs: suspended } : {}),
+      // Told only to the person themselves, so the app can send Limen staff to the admin portal.
+      ...(isStaffEmail && !account.user.publicDemo && (await isStaffEmail(account.user.email)) ? { staff: true } : {}),
     };
   }
 
@@ -466,6 +468,66 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     await revokeAllFor(user.id, null, 'password-reset');
     await audit.record(null, { user, action: 'password.reset' });
     res.json({ ok: true });
+  }));
+
+  /*
+   * Limen staff set up their own sign-in here, without a company: staff are
+   * never members of a company. Only an email already named as staff
+   * (LIMEN_ADMIN_EMAILS or the staff list) gets a link, and the answer is the
+   * same either way so this cannot be used to learn who is staff. The person
+   * chooses their own password from the emailed link; nobody else ever does.
+   */
+  r.post('/staff/setup-link', wrap(async (req, res) => {
+    const email = cleanEmail((req.body || {}).email);
+    throttle(`staff-setup:${req.ip}`);
+    doorlock.fail(`staff-setup:${req.ip}`);
+    const reply = { ok: true, message: 'If that email is Limen staff without an account yet, a setup link is on its way.' };
+    if (!EMAIL.test(email) || !isStaffEmail || !(await isStaffEmail(email))) return res.json(reply);
+    if (await store.getByKey('users', email)) return res.json(reply);
+    const token = S.newToken();
+    await store.insert('tokens', {
+      id: S.newId('tok'), tokenHash: S.hashToken(token), kind: 'staff-setup', userId: null, email,
+      expiresAt: Date.now() + 60 * 60 * 1000, usedAt: null,
+    });
+    await mailer.send({
+      to: email, kind: 'staff-setup', subject: 'Set up your Limen staff sign-in',
+      text: `Hello,\n\nUse this link within an hour to choose your password for the Limen admin portal:\n${mailer.url(`/admin/setup?token=${token}`)}\n\nIf you did not ask for this, ignore this message.`,
+    });
+    res.json(reply);
+  }));
+
+  async function staffSetupToken(raw) {
+    const t = await store.getByKey('tokens', S.hashToken(String(raw || '')));
+    if (!t || t.kind !== 'staff-setup' || t.usedAt || t.expiresAt < Date.now()) throw httpError(400, 'This setup link has expired or was already used. Ask for a new one.');
+    if (!isStaffEmail || !(await isStaffEmail(t.email))) throw httpError(400, 'This setup link is no longer valid.');
+    if (await store.getByKey('users', t.email)) throw httpError(409, 'An account with this email already exists. Sign in instead.');
+    return t;
+  }
+
+  r.post('/staff/setup-check', wrap(async (req, res) => {
+    throttle(`staff-setup-check:${req.ip}`);
+    const t = await staffSetupToken((req.body || {}).token);
+    res.json({ email: t.email });
+  }));
+
+  r.post('/staff/setup', wrap(async (req, res) => {
+    const b = req.body || {};
+    throttle(`staff-setup-check:${req.ip}`);
+    const t = await staffSetupToken(b.token);
+    const name = cleanText(b.name, 80);
+    if (!name) throw httpError(422, 'Enter your name.');
+    const problems = S.passwordProblems(b.password, { email: t.email });
+    if (problems.length) throw httpError(422, problems[0], { extra: { problems } });
+    t.usedAt = Date.now();
+    await store.put('tokens', t);
+    const now = new Date().toISOString();
+    const user = await store.insert('users', {
+      id: S.newId('usr'), email: t.email, name, passwordHash: await S.hashPassword(b.password),
+      emailVerifiedAt: now, mfa: null, lastLoginAt: now,
+    });
+    const session = await createSession(req, res, user, null);
+    await audit.record('platform', { user, action: 'staff.account-created', detail: { email: user.email } });
+    res.status(201).json(await describe({ user, session, org: null, membership: null }));
   }));
 
   r.post('/password', wrap(async (req, res) => {

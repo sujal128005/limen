@@ -458,6 +458,54 @@ async function run() {
     }
   });
 
+  /* ------------------------------------- the admin portal's own sign-in */
+
+  await test('a Limen admin sets up an account with no company and signs in as staff', async () => {
+    const email = `new-admin-${stamp}@admin-test.example`;
+    const outsider = `outsider-${stamp}@admin-test.example`;
+    // Made staff by the super admin first; only then does a setup link go out.
+    eq((await root.call('POST', '/api/admin/staff', { email, role: 'viewer' })).status, 200);
+    const a = await client().call('POST', '/api/auth/staff/setup-link', { email });
+    const b = await client().call('POST', '/api/auth/staff/setup-link', { email: outsider });
+    eq(a.status, 200); eq(b.status, 200);
+    eq(a.body.message, b.body.message, 'the same answer for staff and non-staff');
+    ok(!/token=/.test(a.text), 'no link in the response');
+    eq((await platform.store.list('outbox', { refId: outsider, limit: 5 })).length, 0, 'nothing mailed to a non-staff email');
+    const mail = (await platform.store.list('outbox', { refId: email, limit: 5 })).find((m) => m.kind === 'staff-setup');
+    ok(mail, 'the setup email went out');
+    const token = /admin\/setup\?token=([A-Za-z0-9_\-]+)/.exec(mail.text)[1];
+
+    const c = client();
+    eq((await c.call('POST', '/api/auth/staff/setup-check', { token })).body.email, email);
+    eq((await c.call('POST', '/api/auth/staff/setup', { token, name: 'New Admin', password: 'short' })).status, 422);
+    const made = await c.call('POST', '/api/auth/staff/setup', { token, name: 'New Admin', password: PASSWORD });
+    eq(made.status, 201);
+    eq(made.body.org, null, 'no company');
+    eq(made.body.staff, true, 'told they are staff');
+    eq((await c.call('GET', '/api/admin/me')).status, 200, 'and the admin portal opens');
+    eq((await client().call('POST', '/api/auth/staff/setup', { token, name: 'Again', password: PASSWORD })).status, 400, 'the link works once');
+
+    const again = await client().call('POST', '/api/auth/login', { email, password: PASSWORD });
+    eq(again.status, 200); eq(again.body.staff, true); eq(again.body.org, null);
+    eq((await platform.store.list('memberships', { refId: made.body.user.id, limit: 5 })).length, 0, 'never a member of any company');
+  });
+
+  await test('a company account is not told it is staff, and gets no setup link', async () => {
+    const me = await plain.call('GET', '/api/auth/me');
+    ok(!me.body.staff, 'no staff flag');
+    await client().call('POST', '/api/auth/staff/setup-link', { email: plain.user.email });
+    ok(!(await platform.store.list('outbox', { refId: plain.user.email, limit: 20 })).some((m) => m.kind === 'staff-setup'));
+    eq((await client().call('POST', '/api/auth/staff/setup', { token: 'nope', name: 'X', password: PASSWORD })).status, 400);
+  });
+
+  await test('the admin sign-in pages are served', async () => {
+    const built = require('fs').existsSync(require('path').join(__dirname, '..', 'web', 'dist', 'index.html'));
+    for (const p of ['/admin/login', '/admin/setup']) {
+      const r = await fetch(base + p);
+      if (built) eq(r.status, 200, p); else ok(r.status !== 500, `${p}: ${r.status} (web not built)`);
+    }
+  });
+
   await test('the dev outbox is not served through a proxy', async () => {
     const direct = await client().call('GET', '/api/auth/dev/outbox');
     eq(direct.status, 200, 'still works on this machine for development');
