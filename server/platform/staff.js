@@ -35,7 +35,7 @@ const S = require('./secure');
 const STAFF_ROLES = {
   super_admin: { label: 'Super admin', blurb: 'Everything, including managing staff.' },
   reviewer:    { label: 'Reviewer', blurb: 'Verifies companies. Views companies and users.' },
-  support:     { label: 'Support', blurb: 'Views companies, users and purchases. Can disable a user, sign them out, and resend emails.' },
+  support:     { label: 'Support', blurb: 'Views companies, users, purchases and the email log. Can disable a user, sign them out, resend emails, and add notes.' },
   finance_ops: { label: 'Finance operations', blurb: 'Views payments, payouts, escrow and reconciliation. Exports reports.' },
   viewer:      { label: 'Viewer', blurb: 'Read-only dashboard and analytics.' },
 };
@@ -51,9 +51,10 @@ const STAFF_CAN = {
     'companies.read', 'companies.suspend', 'users.read', 'users.manage',
     'purchases.read', 'purchases.ceiling', 'suppliers.read', 'payments.read',
     'audit.read', 'security.read', 'system.read', 'staff.manage', 'export',
+    'accounts.remove', 'companies.close', 'security.manage', 'emails.read', 'emails.test', 'notes.write', 'announce',
   ],
-  reviewer:    [...READ_ALL, 'verification.review', 'verification.reopen', 'companies.read', 'users.read', 'export'],
-  support:     [...READ_ALL, 'companies.read', 'users.read', 'users.manage', 'purchases.read', 'suppliers.read', 'export'],
+  reviewer:    [...READ_ALL, 'verification.review', 'verification.reopen', 'companies.read', 'users.read', 'notes.write', 'export'],
+  support:     [...READ_ALL, 'companies.read', 'users.read', 'users.manage', 'purchases.read', 'suppliers.read', 'emails.read', 'notes.write', 'export'],
   finance_ops: [...READ_ALL, 'payments.read', 'export'],
   viewer:      [...READ_ALL],
 };
@@ -63,7 +64,7 @@ const STAFF_CAN = {
 const SECTIONS = [
   ['dashboard', 'dashboard.read'], ['verification', 'verification.review'], ['companies', 'companies.read'],
   ['users', 'users.read'], ['purchases', 'purchases.read'], ['suppliers', 'suppliers.read'],
-  ['payments', 'payments.read'], ['analytics', 'analytics.read'], ['audit', 'audit.read'],
+  ['payments', 'payments.read'], ['analytics', 'analytics.read'], ['emails', 'emails.read'], ['audit', 'audit.read'],
   ['security', 'security.read'], ['system', 'system.read'],
 ];
 

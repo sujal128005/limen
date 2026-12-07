@@ -543,11 +543,33 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
     await activity.record(org.id, { user, action: 'company.applied', detail: { kind: app.kind, reference: app.reference } });
     await mailer.send({ to: a.email, orgId: org.id, kind: 'notice', subject: `Limen received your application ${app.reference}`,
       text: `Hello ${a.name},\n\nWe have received the application to register ${co.legalName} on Limen (reference ${app.reference}).\n\nWe will complete verification within ${hours} hours. You can sign in to follow its progress.\n\nLimen` });
+    alertReviewers({ org, app, legalName: co.legalName, hours }).catch((e) => console.warn('[onboarding] reviewer alert: %s', e.message));
     res.setHeader('Set-Cookie', cookieHeader('', 0));
     await auth.createSession(req, res, user, org.id);
     setTimeout(() => { runAgent().catch(() => {}); }, AGENT_DELAY() + 2000).unref();
     res.status(201).json({ reference: app.reference, slaHours: hours, dueBy: org.kyb.dueBy, kind: app.kind });
   }));
+
+  /* A new application emails the people who review them: super admins and
+     reviewers. Off with LIMEN_ADMIN_ALERTS=false. Names the company, never its documents. */
+  async function alertReviewers({ org, app, legalName, hours }) {
+    if (process.env.LIMEN_ADMIN_ALERTS === 'false' || !staff || typeof staff.list !== 'function') return;
+    const to = (await staff.list()).filter((s) => !s.disabledAt && (s.role === 'super_admin' || s.role === 'reviewer')).map((s) => s.email);
+    for (const email of [...new Set(to)]) {
+      await mailer.send({ to: email, kind: 'admin-alert', subject: `New ${app.kind} application: ${legalName} (${app.reference})`,
+        text: `A new ${app.kind} company applied to Limen.
+
+Company: ${legalName}
+Reference: ${app.reference}
+City: ${org.city || 'not given'}
+Decision due within ${hours} hours.
+
+Review it in the admin portal:
+${mailer.url('/admin/verification')}
+
+Limen` });
+    }
+  }
 
   /* ------------------------------------------------------- the verification agent */
 

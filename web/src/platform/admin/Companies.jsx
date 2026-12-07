@@ -10,7 +10,7 @@
 import React, { useState } from 'react';
 import { api, useLoad } from '../core';
 import { Card, PageHeader, Pill, DL, Callout, Tabs, Empty, Button, A, useToast } from '../ui';
-import { AdminList, Loaded, ActionButton, KybPill, RealTag, StagePill, ist, rupees, count, useTitle, staffCan, useStaff } from './common';
+import { AdminList, Loaded, ActionButton, Notes, KybPill, RealTag, StagePill, ist, rupees, count, useTitle, staffCan, useStaff } from './common';
 
 export function Companies() {
   useTitle('Companies');
@@ -69,6 +69,7 @@ export function CompanyDetail({ id }) {
     <Loaded l={l}>{(d) => {
       const c = d.company;
       const suspended = !!c.suspension;
+      const closed = c.status === 'closed';
       const tabs = [
         { id: 'people', label: 'People', count: d.members.length },
         { id: 'invites', label: 'Invitations', count: d.invites.length },
@@ -81,19 +82,24 @@ export function CompanyDetail({ id }) {
             crumbs={[{ label: 'Companies', to: '/admin/companies' }, { label: c.name }]}
             actions={(
               <>
-                {d.canReopen && d.kyb && d.kyb.status !== 'in_review' && (
+                {!closed && d.canReopen && d.kyb && d.kyb.status !== 'in_review' && (
                   <ActionButton label="Re-open verification" min={10} endpoint={`/api/admin/companies/${encodeURIComponent(id)}/reopen-verification`} onDone={l.reload}
                     explain="The company goes back to a reviewer. Until it is verified again, a buyer cannot run purchases and a supplier is not offered to buyers. Say what needs checking." />
                 )}
-                {d.canSuspend && !c.demo && (suspended
+                {!closed && d.canSuspend && !c.demo && (suspended
                   ? <ActionButton label="Reactivate" endpoint={`/api/admin/companies/${encodeURIComponent(id)}/reactivate`} onDone={l.reload} explain="Members can sign in and act for this company again." />
                   : <ActionButton label="Suspend" variant="danger" endpoint={`/api/admin/companies/${encodeURIComponent(id)}/suspend`} onDone={l.reload}
                     explain="Every member stops being able to act for this company at once, including anyone signed in now. Nothing is deleted, and money already in escrow stays where the contract holds it. A supplier is taken out of sourcing." />
+                )}
+                {d.canClose && (
+                  <ActionButton label="Close company" variant="danger" min={10} endpoint={`/api/admin/companies/${encodeURIComponent(id)}/close`} onDone={l.reload}
+                    explain="For good: for a test company, a duplicate, or one that has left. Members can no longer act for it, a supplier is taken out of sourcing, and it cannot be reopened from here. Nothing is deleted; its records and audit log stay. Refused while money is in escrow." />
                 )}
               </>
             )}>
             {c.legalName && c.legalName !== c.name ? `${c.legalName} · ` : ''}{[c.city, c.state].filter(Boolean).join(', ')} <RealTag real={c.real} />
           </PageHeader>
+          {closed && <Callout tone="bad" title="Closed">{d.closure ? `By ${d.closure.by} on ${ist(d.closure.at)}. Reason: ${d.closure.reason}` : 'This company is closed.'}</Callout>}
           {suspended && <Callout tone="bad" title="Suspended">By {c.suspension.by} on {ist(c.suspension.at)}. Reason: {c.suspension.reason}</Callout>}
           <div className="pf-grid pf-g2" style={{ margin: '16px 0' }}>
             <Card title="Profile">
@@ -134,6 +140,7 @@ export function CompanyDetail({ id }) {
             {tab === 'purchases' && <Simple rows={d.purchases} cols={[['Purchase', (p) => (staffCan(staff, 'purchases.read') ? <A to={`/admin/purchases/${encodeURIComponent(p.id)}`} className="mono small">{p.reference || p.id}</A> : p.reference || p.id)], ['Material', (p) => p.material || '—'], ['Stage', (p) => <StagePill stage={p.stage} />], ['Amount', (p) => rupees(p.amount)], ['Supplier', (p) => p.supplierName || '—'], ['Updated', (p) => ist(p.updatedAt)]]} />}
             {tab === 'audit' && <AuditTab id={id} rows={d.audit} />}
           </div>
+          <div style={{ marginTop: 16 }}><Notes notes={d.notes} canNote={d.canNote} endpoint={`/api/admin/companies/${encodeURIComponent(id)}/notes`} onDone={l.reload} /></div>
         </>
       );
     }}</Loaded>

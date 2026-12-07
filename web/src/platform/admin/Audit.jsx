@@ -7,7 +7,7 @@
 import React, { useState } from 'react';
 import { api, useLoad } from '../core';
 import { Card, PageHeader, Callout, Button, Field, Input, Select, Kpi, Pill, ErrorBox, A, useToast } from '../ui';
-import { AdminList, Loaded, ActionButton, ist, count, useTitle } from './common';
+import { AdminList, Loaded, ActionButton, ist, count, useTitle, staffCan, useStaff } from './common';
 import { Simple } from './Companies';
 
 export function Audit() {
@@ -61,10 +61,15 @@ function AddStaff({ roles, onDone }) {
 
 export function Security() {
   useTitle('Security and staff');
+  const me = useStaff();
   const l = useLoad('/api/admin/security');
   return (
     <>
-      <PageHeader icon="lock" eyebrow="Admin" title="Security and staff" />
+      <PageHeader icon="lock" eyebrow="Admin" title="Security and staff"
+        actions={staffCan(me, 'security.manage') && (
+          <ActionButton label="Sign out everyone except me" variant="danger" min={10} endpoint="/api/admin/security/signout-others" onDone={l.reload}
+            explain="Ends every session on the platform, on every device, except the one you are using now: every buyer, supplier and staff member, including your own other devices. Everyone can sign in again. Use it after a suspected leak, or to clear test sessions." />
+        )} />
       <Loaded l={l}>{(d) => (
         <>
           <div className="pf-kpis">

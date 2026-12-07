@@ -175,6 +175,15 @@ async function run() {
     orgId = me.body.org.id;
   });
 
+  await test('a new application emails the reviewers, naming the company and not its documents', async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    const mail = (await server.platform.store.list('outbox', { refId: 'reviewer@limen-test.example', limit: 50 })).filter((m) => m.kind === 'admin-alert');
+    ok(mail.length >= 1, 'the reviewer was emailed');
+    const m = mail[mail.length - 1];
+    ok(/application/.test(m.subject) && /LMN-/.test(m.subject), m.subject);
+    ok(/\/admin\/verification/.test(m.text), 'links to the queue');
+  });
+
   await test('an unverified buyer cannot change anything', async () => {
     const r = await a.call('POST', '/api/tenders', {});
     eq(r.status, 403); ok(/being verified/.test(r.body.error), r.body.error);

@@ -6,6 +6,7 @@ import { api, usePath, navigate, match, AccountContext } from './platform/core';
 import { ToastHost, Spinner } from './platform/ui';
 import { Login, Forgot, Reset, VerifyEmail, Invite, landingFor } from './platform/Auth';
 import { AdminLogin, AdminSetup } from './platform/AdminAuth';
+import { AnnouncementBar } from './platform/AnnouncementBar';
 import { Privacy, Terms, NotFound } from './Legal';
 import { Onboarding, VerificationStatus } from './platform/Onboarding';
 import { screenMode, RESPONSIVE_PATHS } from './screen';
@@ -184,5 +185,7 @@ function Root() {
   return <DeskLoader />;
 }
 
-createRoot(document.getElementById('root')).render(<Root />);
+// The staff announcement, for signed-in people outside the admin portal (the server answers nothing to anyone signed out).
+const showAnnouncement = !isAdminPath(window.location.pathname);
+createRoot(document.getElementById('root')).render(<>{<Root />}{showAnnouncement && <AnnouncementBar />}</>);
 cookieNotice();

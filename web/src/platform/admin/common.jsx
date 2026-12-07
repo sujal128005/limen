@@ -10,7 +10,7 @@
  */
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { api, navigate, useLoad } from '../core';
-import { Button, Field, Textarea, Modal, ErrorBox, Spinner, Empty, Pill, Select, useToast } from '../ui';
+import { Button, Field, Textarea, Modal, ErrorBox, Spinner, Empty, Pill, Select, Card, useToast } from '../ui';
 
 export const StaffContext = createContext(null);
 export const useStaff = () => useContext(StaffContext);
@@ -168,7 +168,7 @@ export function AdminList({ title, endpoint, columns, filters = [], rowTo, scope
  * Every admin action asks first, says what it will do in plain words, and will
  * not send without a reason. The reason goes into the audit log.
  */
-export function ActionButton({ label, title, explain, endpoint, variant, min = 5, onDone, size = 'sm', disabled }) {
+export function ActionButton({ label, title, explain, endpoint, variant, min = 5, onDone, size = 'sm', disabled, field = 'Reason', hint, body }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -177,7 +177,7 @@ export function ActionButton({ label, title, explain, endpoint, variant, min = 5
   async function go() {
     setBusy(true); setErr(null);
     try {
-      const r = await api.post(endpoint, { reason });
+      const r = await api.post(endpoint, { ...(body || {}), reason });
       toast(`${label}: done.${r && r.revoked != null ? ` ${r.revoked} session${r.revoked === 1 ? '' : 's'} ended.` : ''}`);
       setOpen(false); setReason('');
       if (onDone) onDone(r);
@@ -194,13 +194,25 @@ export function ActionButton({ label, title, explain, endpoint, variant, min = 5
           </>
         )}>
           {explain && <p style={{ marginTop: 0 }}>{explain}</p>}
-          <Field label="Reason" required hint={`Kept in the audit log. At least ${min} characters.`}>
+          <Field label={field} required hint={hint || `Kept in the audit log. At least ${min} characters.`}>
             <Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} />
           </Field>
           <ErrorBox error={err} />
         </Modal>
       )}
     </>
+  );
+}
+
+/* Notes staff leave on a company or a person, newest first. Only staff see them. */
+export function Notes({ notes, canNote, endpoint, onDone }) {
+  return (
+    <Card title="Staff notes" sub="Seen only by Limen staff. Who wrote each note and when is kept.">
+      {canNote && <div style={{ marginBottom: 12 }}><ActionButton label="Add note" field="Note" min={3} hint="At least 3 characters, at most 500." endpoint={endpoint} onDone={onDone} explain="For context the next staff member will need: a phone call, a promise made, a document chased." /></div>}
+      {notes && notes.length ? (
+        <ul className="adm-plain">{notes.map((n) => <li key={n.id} style={{ marginBottom: 10 }}><div style={{ whiteSpace: 'pre-wrap' }}>{n.text}</div><span className="muted small">{n.by} · {ist(n.at)}</span></li>)}</ul>
+      ) : <p className="muted" style={{ margin: 0 }}>No notes yet.</p>}
+    </Card>
   );
 }
 

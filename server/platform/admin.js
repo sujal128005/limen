@@ -44,6 +44,7 @@ const express = require('express');
 const { purchaseState } = require('../authorization');
 const { orderStage } = require('./projection');
 const { STAFF_ROLES, STAFF_CAN } = require('./staff');
+const S = require('./secure');
 
 /* Read on use, not at load, so a deployment (or a test) can change it without a restart. */
 const cacheMs = () => Number(process.env.LIMEN_ADMIN_CACHE_MS || 15000);
@@ -496,6 +497,8 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
       floorPublished,
       audit: auditRows,
       canSuspend: staff.can(a.staff.role, 'companies.suspend'), canReopen: staff.can(a.staff.role, 'verification.reopen'),
+      canClose: staff.can(a.staff.role, 'companies.close') && org.status !== 'closed' && isRealOrg(org), closure: org.closure || null,
+      canNote: staff.can(a.staff.role, 'notes.write'), notes: await notesAbout(`org:${id}`),
     };
   }));
 
@@ -565,7 +568,7 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
   const userRow = (u, dir, staffEmails) => ({
     id: u.id, name: u.name, email: u.email, emailVerified: !!u.emailVerifiedAt, mfa: !!(u.mfa && u.mfa.enabledAt),
     companies: (dir.orgsOfUser.get(u.id) || []).map((m) => { const o = dir.orgsById.get(m.orgId); return { id: m.orgId, name: o ? o.name : m.orgId, kind: o ? o.kind : null, role: m.role, desk: m.desk || null }; }),
-    lastLoginAt: u.lastLoginAt || null, createdAt: u.createdAt || null, disabledAt: u.disabledAt || null,
+    lastLoginAt: u.lastLoginAt || null, createdAt: u.createdAt || null, disabledAt: u.disabledAt || null, removedAt: u.removedAt || null,
     staff: staffEmails.get(String(u.email).toLowerCase()) || null, real: isRealUser(u), demo: !!u.publicDemo,
   });
   async function staffEmails() { return new Map((await staff.list()).filter((s) => !s.disabledAt).map((s) => [s.email, s.role])); }
@@ -573,13 +576,14 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
   r.get('/users', wrap(async (req, res) => {
     const a = await staff.requireStaff(req, 'users.read');
     const p = listParams(req.query);
-    const state = enumParam(req.query.state, ['active', 'disabled'], 'state');
+    const state = enumParam(req.query.state, ['active', 'disabled', 'removed'], 'state');
     const mfa = enumParam(req.query.mfa, ['on', 'off'], 'two-step filter');
     const dir = await directory();
     const se = await staffEmails();
     const rows = dir.users.map((u) => userRow(u, dir, se))
       .filter((u) => inScope(p.scope, u.real))
-      .filter((u) => (!state || (state === 'disabled') === !!u.disabledAt) && (!mfa || (mfa === 'on') === u.mfa))
+      // Removed accounts are kept for the audit trail but shown only when asked for.
+      .filter((u) => (state === 'removed' ? !!u.removedAt : !u.removedAt && (!state || (state === 'disabled') === !!u.disabledAt)) && (!mfa || (mfa === 'on') === u.mfa))
       .filter((u) => !p.search || [u.name, u.email, u.id, ...u.companies.map((c) => c.name)].some((x) => String(x || '').toLowerCase().includes(p.search)))
       .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)));
     if (p.csv) return sendCsv(req, res, a, 'users', [['id', 'Id'], ['name', 'Name'], ['email', 'Email'], ['emailVerified', 'Email verified'], ['mfa', 'Two-step'], [(u) => u.companies.map((c) => `${c.name} (${c.role}${c.desk ? `/${c.desk}` : ''})`).join('; '), 'Companies'], ['lastLoginAt', 'Last sign-in'], ['createdAt', 'Created'], ['disabledAt', 'Disabled']], rows);
@@ -600,8 +604,10 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
     }));
     const recent = (await store.list('audit', { refId: id, limit: 50 })).map((e) => ({ orgId: e.orgId, seq: e.seq, at: e.at, action: e.action, target: e.target || null }));
     return {
-      user: { ...userRow(u, dir, await staffEmails()), disabledReason: u.disabledReason || null },
-      sessions, recent, canManage: staff.can(a.staff.role, 'users.manage') && u.id !== a.user.id, isSelf: u.id === a.user.id,
+      user: { ...userRow(u, dir, await staffEmails()), disabledReason: u.disabledReason || null, removedReason: u.removedReason || null, removedBy: u.removedBy || null },
+      sessions, recent, canManage: staff.can(a.staff.role, 'users.manage') && u.id !== a.user.id && !u.removedAt, isSelf: u.id === a.user.id,
+      canRemove: staff.can(a.staff.role, 'accounts.remove') && u.id !== a.user.id && !u.removedAt && !u.publicDemo,
+      canNote: staff.can(a.staff.role, 'notes.write'), notes: await notesAbout(`user:${id}`),
     };
   }));
 
@@ -636,6 +642,7 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
     const a = await staff.requireStaff(req, 'users.manage');
     const reason = reasonFrom(req.body);
     const u = await loadUserForWrite(a, req.params.id);
+    if (u.removedAt) throw httpError(409, 'This account was removed. Removed accounts stay closed.');
     if (!u.disabledAt) throw httpError(409, 'This account is not disabled.');
     u.disabledAt = null;
     u.disabledReason = null;
@@ -912,6 +919,178 @@ function makeAdmin({ store, auth, activity, staff, mailer, payments, getWorkspac
       uptimeSec: Math.round(process.uptime()),
       adversary: { last: lastAdversary(), console: '/', note: 'The Adversary Console is the Adversary tab of the buyer desk. Run it there; the portal shows the last result and does not run attacks itself.' },
     };
+  }));
+
+  /* ============================================== removing and closing */
+
+  /*
+   * Remove an account: for test accounts, people who have left, and accounts
+   * that should never have existed. The person is signed out everywhere, can
+   * never sign in again, and leaves every company. The record stays, marked
+   * removed, so the audit trail still says who did what. Never staff, never
+   * yourself, never the shared demo account.
+   */
+  r.post('/users/:id/remove', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'accounts.remove');
+    const reason = reasonFrom(req.body, 10);
+    const u = await loadUserForWrite(a, req.params.id);
+    if (u.removedAt) throw httpError(409, 'This account is already removed.');
+    if (await staff.roleOf({ ...u, disabledAt: null })) throw httpError(403, 'This person is platform staff. Remove them from staff first, under Security & staff.');
+    const now = new Date().toISOString();
+    u.removedAt = now; u.removedReason = reason; u.removedBy = a.user.email;
+    if (!u.disabledAt) { u.disabledAt = now; u.disabledReason = `Removed: ${reason}`; }
+    await store.put('users', u, u._version);
+    await auth.revokeAllFor(u.id, null, 'removed-by-staff');
+    const left = [];
+    for (const m of await store.list('memberships', { refId: u.id, limit: 500 })) {
+      if (m.status !== 'active') continue;
+      await store.put('memberships', { ...m, status: 'removed', removedAt: now }, m._version);
+      left.push(m.orgId);
+      await activity.record(m.orgId, { user: a.user, action: 'member.removed-by-staff', target: u.id, detail: { email: u.email, reason, staffRole: a.staff.role } });
+    }
+    await audited(a, 'user.removed', { target: u.id, detail: { reason, email: u.email, companies: left } });
+    invalidate();
+    return { ok: true, companiesLeft: left.length };
+  }));
+
+  /* Close a company for good: what `status: 'closed'` already means. Members
+     lose it from their session on their next request; nothing is deleted. */
+  r.post('/companies/:id/close', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'companies.close');
+    const reason = reasonFrom(req.body, 10);
+    const org = await loadOrgForWrite(req.params.id);
+    if (org.demo || !isRealOrg(org)) throw httpError(403, 'Demo companies cannot be closed: every visitor uses them.');
+    const p = (await purchases()).list.filter((x) => x.companyId === org.id && ['FUNDED', 'PAYMENT_READY', 'PAYMENT_PROCESSING'].includes(x.stage));
+    if (p.length) throw httpError(409, `This company has ${p.length} purchase${p.length === 1 ? '' : 's'} with money in escrow. Close it after they settle.`);
+    org.status = 'closed';
+    org.closure = { at: new Date().toISOString(), by: a.user.name, byUserId: a.user.id, reason };
+    await store.put('orgs', org, org._version);
+    await audited(a, 'company.closed', { orgId: org.id, target: org.id, detail: { reason } });
+    invalidate();
+    if (org.kind === 'supplier' && onCatalogueChanged) await onCatalogueChanged().catch(() => {});
+    return { ok: true, status: 'closed' };
+  }));
+
+  /* Sign out every session on the platform except the one making this request. */
+  r.post('/security/signout-others', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'security.manage');
+    const reason = reasonFrom(req.body, 10);
+    let n = 0;
+    for (const s of await store.list('sessions', { limit: SCAN_LIMIT * 4 })) {
+      if (s.revokedAt || s.id === a.session.id || s.expiresAt < Date.now()) continue;
+      await auth.revokeSession(s, 'signed-out-by-staff');
+      n += 1;
+    }
+    await audited(a, 'security.signed-out-everyone-else', { detail: { reason, sessions: n } });
+    return { ok: true, revoked: n };
+  }));
+
+  /* ============================================================= notes */
+
+  async function notesAbout(about) {
+    return (await store.list('staff_notes', { refId: about, limit: 200 }))
+      .map((n) => ({ id: n.id, text: n.text, by: n.byName, byEmail: n.byEmail, at: n.createdAt }))
+      .sort((x, y) => String(y.at).localeCompare(String(x.at)));
+  }
+  async function addNote(req, about, check) {
+    const a = await staff.requireStaff(req, 'notes.write');
+    const text = reasonFrom(req.body, 3);
+    await check();
+    await store.insert('staff_notes', { id: S.newId('note'), about, text, byName: a.user.name, byEmail: a.user.email });
+    // The audit says a note was added, not what it says: notes can be sensitive.
+    await audited(a, 'note.added', { target: about, detail: { length: text.length } });
+    return { ok: true };
+  }
+  r.post('/companies/:id/notes', wrap(async (req) => {
+    const id = idParam(req.params.id, 'company id');
+    return addNote(req, `org:${id}`, async () => { if (!(await store.get('orgs', id))) throw httpError(404, 'No such company.'); });
+  }));
+  r.post('/users/:id/notes', wrap(async (req) => {
+    const id = idParam(req.params.id, 'user id');
+    return addNote(req, `user:${id}`, async () => { if (!(await store.get('users', id))) throw httpError(404, 'No such user.'); });
+  }));
+
+  /* ============================================================ emails */
+
+  const mailStatus = (m) => (m.error ? 'failed' : m.deliveredVia === 'smtp' ? 'sent' : 'not-sent');
+  r.get('/emails', wrap(async (req, res) => {
+    const a = await staff.requireStaff(req, 'emails.read');
+    const p = listParams(req.query);
+    const status = enumParam(req.query.status, ['sent', 'failed', 'not-sent'], 'status');
+    const all = await store.list('outbox', { limit: SCAN_LIMIT });
+    // Never the body: in development it holds live links, and a link is a credential.
+    const rows = all.map((m) => ({ id: m.id, to: m.to, kind: m.kind, subject: m.subject, at: m.at, status: mailStatus(m), error: m.error || null, orgId: m.orgId || null }))
+      .filter((m) => !status || m.status === status)
+      .filter((m) => !p.search || [m.to, m.subject, m.kind].some((x) => String(x || '').toLowerCase().includes(p.search)))
+      .sort((x, y) => String(y.at).localeCompare(String(x.at)));
+    if (p.csv) return sendCsv(req, res, a, 'emails', [['at', 'Sent at'], ['to', 'To'], ['kind', 'Kind'], ['subject', 'Subject'], ['status', 'Status'], ['error', 'Error']], rows);
+    const day = Date.now() - 24 * 3600 * 1000;
+    const recent = rows.filter((m) => Date.parse(m.at) > day);
+    return {
+      ...paged(rows, p), truncated: all.length >= SCAN_LIMIT, configured: mailer.configured(),
+      last24h: { sent: recent.filter((m) => m.status === 'sent').length, failed: recent.filter((m) => m.status === 'failed').length, notSent: recent.filter((m) => m.status === 'not-sent').length },
+    };
+  }));
+
+  /* A test email to the person asking, to prove the email service works. */
+  r.post('/system/test-email', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'emails.test');
+    const rec = await mailer.send({ to: a.user.email, kind: 'test', subject: 'Limen test email',
+      text: `Hello ${a.user.name},\n\nThis is a test email from the Limen admin portal, sent ${new Date().toISOString()}.\nIf you can read this, email from Limen is working.\n\nLimen` });
+    await audited(a, 'system.test-email', { detail: { status: mailStatus(rec) } });
+    return { ok: !rec.error && rec.deliveredVia === 'smtp', status: mailStatus(rec), error: rec.error || null, to: a.user.email };
+  }));
+
+  /* ====================================================== announcement */
+
+  r.get('/announcement', wrap(async (req) => {
+    await staff.requireStaff(req, 'dashboard.read');
+    const s = await store.getByKey('settings', 'announcement');
+    return s && s.text ? { text: s.text, tone: s.tone || 'info', by: s.byName, at: s.at } : { text: null };
+  }));
+  async function setAnnouncement(a, text, tone) {
+    const prior = await store.getByKey('settings', 'announcement');
+    const rec = { name: 'announcement', text, tone, byName: a.user.name, at: new Date().toISOString() };
+    if (prior) await store.put('settings', { ...prior, ...rec }, prior._version);
+    else await store.insert('settings', { id: S.newId('set'), ...rec });
+  }
+  r.post('/announcement', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'announce');
+    const text = reasonFrom(req.body, 5);
+    const tone = req.body && req.body.tone === 'warn' ? 'warn' : 'info';
+    await setAnnouncement(a, text, tone);
+    await audited(a, 'announcement.published', { detail: { text, tone } });
+    return { ok: true };
+  }));
+  r.post('/announcement/clear', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'announce');
+    await setAnnouncement(a, null, 'info');
+    await audited(a, 'announcement.cleared', {});
+    return { ok: true };
+  }));
+
+  /* ============================================================ search */
+
+  r.get('/search', wrap(async (req) => {
+    const a = await staff.requireStaff(req, 'dashboard.read');
+    const q = String(req.query.q || '').trim().toLowerCase().slice(0, 100);
+    if (q.length < 2) return { companies: [], users: [], purchases: [] };
+    const has = (...xs) => xs.some((x) => String(x || '').toLowerCase().includes(q));
+    const dir = await directory();
+    const out = { companies: [], users: [], purchases: [] };
+    if (staff.can(a.staff.role, 'companies.read')) {
+      out.companies = dir.orgs.filter((o) => has(o.name, o.legalName, o.registeredId, o.city, o.id)).slice(0, 6)
+        .map((o) => ({ id: o.id, name: o.name, kind: o.kind, city: o.city || null, real: isRealOrg(o) }));
+    }
+    if (staff.can(a.staff.role, 'users.read')) {
+      out.users = dir.users.filter((u) => has(u.name, u.email, u.id)).slice(0, 6)
+        .map((u) => ({ id: u.id, name: u.name, email: u.email, real: isRealUser(u), removed: !!u.removedAt }));
+    }
+    if (staff.can(a.staff.role, 'purchases.read')) {
+      out.purchases = (await purchases()).list.filter((p) => p.started && has(p.id, p.reference, p.material, p.buyerName, p.supplierName)).slice(0, 6)
+        .map((p) => ({ id: p.id, material: p.material || null, company: p.buyerName || null, stage: p.stage || null, real: p.real }));
+    }
+    return out;
   }));
 
   /* Anything else under /api/admin is not here, for anybody. */

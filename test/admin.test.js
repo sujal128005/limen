@@ -404,6 +404,8 @@ async function run() {
       'POST /companies/:id/suspend', 'POST /companies/:id/reactivate', 'POST /companies/:id/reopen-verification',
       'POST /users/:id/disable', 'POST /users/:id/enable', 'POST /users/:id/signout', 'POST /users/:id/resend-verification', 'POST /users/:id/send-reset',
       'POST /staff', 'POST /staff/:id/remove',
+      'POST /users/:id/remove', 'POST /companies/:id/close', 'POST /security/signout-others',
+      'POST /companies/:id/notes', 'POST /users/:id/notes', 'POST /system/test-email', 'POST /announcement', 'POST /announcement/clear',
     ];
     for (const p of posts) ok(allowedWrites.includes(p), `unexpected write route: ${p}`);
     const forbidden = /ceiling|floor|policy|approve|reject|fund|ship|attest|confirm|release|refund|payout|pay\b|stage|impersonat|login-as|become|password|mfa|token|delete|edit/i;
@@ -516,6 +518,102 @@ async function run() {
   await test('the unverified quick sign-up is not served through a proxy either', async () => {
     const r = await client().call('POST', '/api/auth/signup', { name: 'Remote', email: `remote-${stamp}@admin-test.example`, password: PASSWORD, company: { name: 'Remote Co', kind: 'buyer' } }, { headers: { 'x-forwarded-for': '203.0.113.9' } });
     eq(r.status, 410);
+  });
+
+  /* ------------------------------------------------ the second release */
+
+  await test('remove account: signed out, out of every company, never back, hidden by default', async () => {
+    const gone = await account(`gone-${stamp}@admin-test.example`, 'buyer', `Gone Co ${stamp}`);
+    const p = `/api/admin/users/${gone.user.id}/remove`;
+    eq((await staffOf.support.call('POST', p, { reason: 'support tries to remove' })).status, 403, 'support cannot remove');
+    eq((await root.call('POST', p, { reason: 'short' })).status, 422, 'needs a 10-character reason');
+    eq((await root.call('POST', `/api/admin/users/${root.user.id}/remove`, { reason: 'removing myself now' })).status, 403, 'not yourself');
+    eq((await root.call('POST', `/api/admin/users/${staffOf.viewer.user.id}/remove`, { reason: 'removing a staff member' })).status, 403, 'not staff');
+    const r = await root.call('POST', p, { reason: 'test account, made in error' });
+    eq(r.status, 200); eq(r.body.companiesLeft, 1);
+    eq((await gone.call('GET', '/api/auth/me')).body.signedIn, false, 'their session ended');
+    eq((await client().call('POST', '/api/auth/login', { email: gone.user.email, password: PASSWORD })).status, 401, 'cannot sign in again');
+    const ms = await platform.store.list('memberships', { refId: gone.user.id, limit: 5 });
+    ok(ms.every((m) => m.status === 'removed'), 'left every company');
+    const def = await root.call('GET', `/api/admin/users?q=${encodeURIComponent(gone.user.email)}&scope=all`);
+    eq(def.body.total, 0, 'hidden from the default list');
+    const rem = await root.call('GET', `/api/admin/users?q=${encodeURIComponent(gone.user.email)}&scope=all&state=removed`);
+    eq(rem.body.total, 1, 'listed under Removed');
+    eq((await root.call('POST', `/api/admin/users/${gone.user.id}/enable`, { reason: 'bring it back' })).status, 409, 'cannot be enabled');
+    eq((await root.call('POST', p, { reason: 'test account, made in error' })).status, 409, 'only once');
+  });
+
+  await test('close company: members lose it, demo companies and support refused', async () => {
+    const co = await account(`closing-${stamp}@admin-test.example`, 'buyer', `Closing Co ${stamp}`);
+    const p = `/api/admin/companies/${co.org.id}/close`;
+    eq((await staffOf.support.call('POST', p, { reason: 'support tries to close' })).status, 403);
+    const r = await root.call('POST', p, { reason: 'duplicate test company' });
+    eq(r.status, 200);
+    eq((await co.call('GET', '/api/auth/me')).body.org, null, 'the member no longer acts for it');
+    const d = await root.call('GET', `/api/admin/companies/${co.org.id}`);
+    eq(d.body.company.status, 'closed'); ok(d.body.closure && d.body.closure.reason === 'duplicate test company'); eq(d.body.canClose, false);
+    eq((await root.call('POST', p, { reason: 'duplicate test company' })).status, 409, 'only once');
+    eq((await root.call('POST', `/api/admin/companies/${co.org.id}/suspend`, { reason: 'suspend a closed one' })).status, 409, 'a closed company cannot be suspended');
+  });
+
+  await test('staff notes: reviewers and support write them, viewers read nothing, the audit keeps no text', async () => {
+    const p = `/api/admin/companies/${victim.org.id}/notes`;
+    eq((await staffOf.support.call('POST', p, { reason: 'Called them about the GST certificate.' })).status, 200);
+    eq((await staffOf.reviewer.call('POST', `/api/admin/users/${victim.user.id}/notes`, { reason: 'Prefers email.' })).status, 200);
+    eq((await staffOf.viewer.call('POST', p, { reason: 'viewer note' })).status, 403);
+    eq((await root.call('POST', p, { reason: 'x' })).status, 422, 'too short');
+    const d = await root.call('GET', `/api/admin/companies/${victim.org.id}`);
+    eq(d.body.notes[0].text, 'Called them about the GST certificate.');
+    const u = await root.call('GET', `/api/admin/users/${victim.user.id}`);
+    eq(u.body.notes[0].text, 'Prefers email.');
+    const audit = await root.call('GET', '/api/admin/audit?q=note.added');
+    ok(!audit.text.includes('GST certificate'), 'the note text is not in the audit');
+  });
+
+  await test('emails: the log shows status but never a body; test email reports what happened', async () => {
+    const r = await root.call('GET', '/api/admin/emails?size=100');
+    eq(r.status, 200);
+    ok(r.body.rows.length > 0, 'emails are listed');
+    ok(r.body.rows.every((m) => !('text' in m)), 'no body');
+    ok(!/token=/.test(r.text), 'no link anywhere');
+    ok('last24h' in r.body && 'configured' in r.body);
+    eq((await staffOf.support.call('GET', '/api/admin/emails')).status, 200, 'support reads it');
+    eq((await staffOf.finance_ops.call('GET', '/api/admin/emails')).status, 403, 'finance does not');
+    const t = await root.call('POST', '/api/admin/system/test-email', {});
+    eq(t.status, 200); eq(t.body.to, ROOT); eq(t.body.status, 'not-sent', 'no SMTP in tests');
+    eq((await staffOf.support.call('POST', '/api/admin/system/test-email', {})).status, 403);
+    const f = await root.call('GET', '/api/admin/emails?status=not-sent&q=test%20email');
+    ok(f.body.rows.some((m) => m.kind === 'test'), 'the test email is in the log');
+  });
+
+  await test('announcement: staff publish, every signed-in user reads it, nobody signed out does', async () => {
+    eq((await staffOf.support.call('POST', '/api/admin/announcement', { reason: 'support announcement' })).status, 403);
+    eq((await root.call('POST', '/api/admin/announcement', { reason: 'Planned maintenance tonight 11 pm.', tone: 'warn' })).status, 200);
+    const seen = await plain.call('GET', '/api/platform/announcement');
+    eq(seen.body.text, 'Planned maintenance tonight 11 pm.'); eq(seen.body.tone, 'warn');
+    eq((await client().call('GET', '/api/platform/announcement')).body.text, null, 'not for visitors');
+    eq((await root.call('POST', '/api/admin/announcement/clear', {})).status, 200);
+    eq((await plain.call('GET', '/api/platform/announcement')).body.text, null, 'cleared');
+  });
+
+  await test('search finds companies and people, only within the role', async () => {
+    const r = await root.call('GET', `/api/admin/search?q=${encodeURIComponent(`Victim Co ${stamp}`)}`);
+    ok(r.body.companies.some((c) => c.id === victim.org.id), 'company found');
+    const u = await root.call('GET', `/api/admin/search?q=${encodeURIComponent(victim.user.email)}`);
+    ok(u.body.users.some((x) => x.id === victim.user.id), 'person found');
+    const v = await staffOf.viewer.call('GET', `/api/admin/search?q=${encodeURIComponent(victim.user.email)}`);
+    eq(v.body.users.length + v.body.companies.length + v.body.purchases.length, 0, 'a viewer finds nothing they cannot open');
+    eq((await root.call('GET', '/api/admin/search?q=a')).body.companies.length, 0, 'needs two characters');
+  });
+
+  // Last, because it signs every other test client out.
+  await test('sign out everyone except me', async () => {
+    const other = await signIn(plain.user.email);
+    eq((await staffOf.support.call('POST', '/api/admin/security/signout-others', { reason: 'support tries it' })).status, 403);
+    const r = await root.call('POST', '/api/admin/security/signout-others', { reason: 'clearing test sessions' });
+    eq(r.status, 200); ok(r.body.revoked >= 2, `revoked ${r.body.revoked}`);
+    eq((await other.call('GET', '/api/auth/me')).body.signedIn, false, 'others are signed out');
+    eq((await root.call('GET', '/api/admin/me')).status, 200, 'the caller is not');
   });
 
   http.close();

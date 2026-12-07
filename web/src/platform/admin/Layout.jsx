@@ -28,6 +28,7 @@ import { Payments } from './Payments';
 import { Analytics } from './Analytics';
 import { Audit, Security } from './Audit';
 import { System } from './System';
+import { Emails } from './Emails';
 
 const NAV = [
   { id: 'dashboard', to: '/admin', label: 'Dashboard', icon: 'home', exact: true },
@@ -38,6 +39,7 @@ const NAV = [
   { id: 'suppliers', to: '/admin/suppliers', label: 'Suppliers', icon: 'truck' },
   { id: 'payments', to: '/admin/payments', label: 'Payments', icon: 'wallet', badge: 'payments' },
   { id: 'analytics', to: '/admin/analytics', label: 'Analytics', icon: 'chart' },
+  { id: 'emails', to: '/admin/emails', label: 'Emails', icon: 'bell' },
   { id: 'audit', to: '/admin/audit', label: 'Platform audit', icon: 'log' },
   { id: 'security', to: '/admin/security', label: 'Security & staff', icon: 'lock' },
   { id: 'system', to: '/admin/system', label: 'System', icon: 'gear' },
@@ -55,10 +57,49 @@ const ROUTES = [
   ['/admin/suppliers', Suppliers, 'suppliers'],
   ['/admin/payments', Payments, 'payments'],
   ['/admin/analytics', Analytics, 'analytics'],
+  ['/admin/emails', Emails, 'emails'],
   ['/admin/audit', Audit, 'audit'],
   ['/admin/security', Security, 'security'],
   ['/admin/system', System, 'system'],
 ];
+
+/* One box to find a company, a person or a purchase by name, email, GSTIN or id. */
+function AdminSearch() {
+  const [q, setQ] = useState('');
+  const [res, setRes] = useState(null);
+  const [open, setOpen] = useState(false);
+  const { path } = usePath();
+  useEffect(() => { setOpen(false); setQ(''); setRes(null); }, [path]);
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) { setRes(null); return undefined; }
+    let alive = true;
+    const t = setTimeout(() => { api.get(`/api/admin/search?q=${encodeURIComponent(term)}`).then((r) => alive && setRes(r)).catch(() => alive && setRes(null)); }, 250);
+    return () => { alive = false; clearTimeout(t); };
+  }, [q]);
+  const groups = res ? [
+    ['Companies', res.companies.map((c) => ({ to: `/admin/companies/${encodeURIComponent(c.id)}`, main: c.name, sub: `${c.kind}${c.city ? ` · ${c.city}` : ''}${c.real ? '' : ' · demo'}` }))],
+    ['People', res.users.map((u) => ({ to: `/admin/users/${encodeURIComponent(u.id)}`, main: u.name, sub: `${u.email}${u.removed ? ' · removed' : ''}` }))],
+    ['Purchases', res.purchases.map((p) => ({ to: `/admin/purchases/${encodeURIComponent(p.id)}`, main: p.material || p.id, sub: `${p.company || ''}${p.stage ? ` · ${p.stage.replace(/_/g, ' ').toLowerCase()}` : ''}` }))],
+  ].filter(([, rows]) => rows.length) : [];
+  return (
+    <div className="adm-search" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+      <Icon name="search" size={16} />
+      <input type="search" placeholder="Search companies, people, purchases" aria-label="Search the admin portal" value={q} maxLength={100}
+        onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onKeyDown={(e) => { if (e.key === 'Escape') { setOpen(false); e.currentTarget.blur(); } }} />
+      {open && q.trim().length >= 2 && res && (
+        <div className="adm-search-pop" role="listbox">
+          {!groups.length ? <div className="muted small" style={{ padding: 10 }}>Nothing found.</div> : groups.map(([label, rows]) => (
+            <div key={label}>
+              <div className="adm-search-h">{label}</div>
+              {rows.map((r) => <a key={r.to} className="adm-search-row" {...linkProps(r.to)}><b>{r.main}</b><small>{r.sub}</small></a>)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function ThemeSwitch() {
   const [theme, set] = useState(getTheme);
@@ -145,6 +186,7 @@ function Frame({ staff, path, children }) {
           <button className="pf-iconbtn pf-hamburger" onClick={() => setSideOpen(true)} aria-label="Open navigation"><Icon name="menu" /></button>
           <span className="adm-flag" aria-label="You are in the admin portal">ADMIN</span>
           <span className="adm-top-t">Limen platform administration</span>
+          <AdminSearch />
           <div className="pf-top-right">
             <span className="adm-me"><b>{staff.name}</b><small>{staff.roleLabel}</small></span>
             <ThemeSwitch />

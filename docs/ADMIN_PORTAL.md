@@ -86,6 +86,23 @@ The buyer's ceiling is its stated budget (`brief.budgetTotal`), which `/api/poli
 
 A supplier's floor is **never** shown, to anyone. The portal reports only whether a floor is published on chain.
 
+### Added in the second release (8 Dec 2026)
+
+| Feature | Where | Who | What it does |
+|---|---|---|---|
+| Separate admin sign-in | `/admin/login`, `/admin/setup` | staff | Its own sign-in page with no sign-up link or demos. A first-time staff member gets an emailed setup link (only emails already named as staff) and creates an account that belongs to no company. |
+| Remove account | user page | super_admin | For test accounts and people who should not be here. Signs the person out everywhere, takes them out of every company, and blocks sign-in for good. The record stays, marked removed, so the audit trail still reads. Never staff, yourself or the demo account. Hidden from the Users list unless you filter for Removed. |
+| Close company | company page | super_admin | `status: 'closed'`, for good. Members lose it on their next request; a supplier leaves sourcing. Refused while money is in escrow, and for demo companies. |
+| Sign out everyone except me | Security & staff | super_admin | Ends every session on the platform except the one making the request. |
+| Emails | `/admin/emails` | super_admin, support | Every email sent, with its status (sent, failed with the error, or not sent because no email service is set up). Never the body, which can hold a link. |
+| Send me a test email | System | super_admin | Proves the email service works, and says what happened. |
+| Staff notes | company and user pages | super_admin, reviewer, support write; anyone who can open the page reads | Context for the next staff member. The audit records that a note was added, not its text. |
+| Application alerts | email | super_admins and reviewers | A new company application emails them, with a link to the queue. Off with `LIMEN_ADMIN_ALERTS=false`. |
+| Search | top bar | all staff | Companies, people and purchases by name, email, GSTIN or id, limited to what the role can open. |
+| Announcement | System | super_admin | A notice every signed-in buyer and supplier sees at the bottom of the screen until cleared. Information or warning colour. Each person can hide it. |
+
+New routes: `POST /users/:id/remove`, `POST /companies/:id/close`, `POST /security/signout-others`, `POST /companies/:id/notes`, `POST /users/:id/notes`, `GET /emails`, `POST /system/test-email`, `GET /announcement`, `POST /announcement`, `POST /announcement/clear`, `GET /search`, plus `GET /api/platform/announcement` for signed-in users and `POST /api/auth/staff/setup-link`, `/staff/setup-check`, `/staff/setup`. None of them can reach a ceiling, a floor, a purchase stage or money; the route-table test lists each one.
+
 ---
 
 ## 2. Every new route and its permission

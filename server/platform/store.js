@@ -59,6 +59,10 @@ const INDEX = {
   // Platform staff (staff.js): one row per person, found by email. Not tied to
   // any company, so orgId is null; refId is the staff role, for counting.
   staff:         (r) => ({ orgId: null, refId: r.role || null, key: r.email ? r.email.toLowerCase() : null }),
+  // Staff notes on a company or a person (admin.js): found by what they are about.
+  staff_notes:   (r) => ({ orgId: null, refId: r.about, key: null }),
+  // Platform-wide settings set by staff, one row per name (the announcement banner).
+  settings:      (r) => ({ orgId: null, refId: null, key: r.name }),
 };
 
 function indexOf(collection, rec) {

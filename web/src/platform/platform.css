@@ -659,3 +659,11 @@ a.pf-kpi:hover { border-color: var(--pine-line); }
 /* Admin portal sign-in (AdminAuth.jsx): the company sign-in frame, marked ADMIN. */
 .adm-auth-tag { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; color: #0E2420; background: #F2B680; border-radius: 999px; padding: 3px 9px; margin-left: 4px; }
 .adm-auth .pf-auth-art::after { background: radial-gradient(circle, rgba(242,182,128,.22), transparent 62%); }
+
+/* Staff announcement (AnnouncementBar.jsx), at the bottom so it never covers navigation. */
+.pf-announce { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 14px; max-width: min(760px, calc(100vw - 24px)); padding: 10px 12px 10px 16px; border-radius: 14px; background: #0E2420; color: #E8EDF4; box-shadow: 0 14px 40px rgba(14,36,32,.28); font-size: 13.5px; line-height: 1.45; }
+.pf-announce.warn { background: #7a3d06; }
+.pf-announce b { color: #5FBFA3; }
+.pf-announce.warn b { color: #F2B680; }
+.pf-announce button { flex: none; border: 1px solid rgba(255,255,255,.25); background: transparent; color: inherit; border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.pf-announce button:hover { background: rgba(255,255,255,.1); }

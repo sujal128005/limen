@@ -284,6 +284,13 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
     app.use('/api/admin', admin.router);
     app.use('/api/org', org.router);
     app.use('/api/sp', supplier.router);
+    // The announcement staff set in the admin portal, for every signed-in person.
+    app.get('/api/platform/announcement', async (req, res) => {
+      res.setHeader('cache-control', 'no-store');
+      if (!req.account || !req.account.user) return res.json({ text: null });
+      const s = await store.getByKey('settings', 'announcement').catch(() => null);
+      res.json(s && s.text ? { text: s.text, tone: s.tone || 'info', at: s.at } : { text: null });
+    });
     app.get('/api/platform/health', async (req, res) => {
       const { shouldSeed, DEMO_PASSWORD } = require('./seed');
       // The demo password is shown on the sign-in screen only where demo
