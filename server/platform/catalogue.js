@@ -88,6 +88,13 @@ function makeCatalogue({ store }) {
       && (!o.kyb || o.kyb.status === 'verified'));
     for (const org of orgs) {
       const existing = out.find((s) => s.id === org.supplierId);
+      // A company suspended by platform staff is offered to nobody. A claimed
+      // base supplier keeps its directory entry, so ids and wallets stay
+      // stable, but with nothing for sale; anything else is left out.
+      if (org.suspension) {
+        if (existing) { existing.products = []; existing.orgId = org.id; existing.source = 'portal'; }
+        continue;
+      }
       // Stable order: a claimed supplier keeps its base listings in their
       // original order (the engine reads candidates in catalogue order), and
       // new listings follow in the order they were created.

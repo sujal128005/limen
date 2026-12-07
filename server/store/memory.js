@@ -105,7 +105,7 @@ function create() {
       return [...workspaces.entries()]
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(0, limit)
-        .map(([id, row]) => ({ id, companyId: row.companyId || null, state: clone(row.state) }));
+        .map(([id, row]) => ({ id, companyId: row.companyId || null, state: clone(row.state), updatedAt: new Date(row.updatedAt || 0).toISOString() }));
     },
 
     async archiveWorkspace(id, prefix) {
@@ -299,7 +299,15 @@ function create() {
      */
     async prune(max) {
       if (workspaces.size <= max) return 0;
-      const ordered = [...workspaces.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      /*
+       * SECURITY / DATA-LOSS FIX (docs/ISSUES_REPORT.md). Only demo workspaces
+       * are ever evicted. A workspace owned by an account company (org_...) is
+       * a real company's purchase and audit trail; anonymous demo traffic must
+       * never be able to push it out. MAX_TENDERS still bounds each company.
+       */
+      const ordered = [...workspaces.entries()]
+        .filter(([, row]) => !String(row.companyId || '').startsWith('org_'))
+        .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
       let removed = 0;
       while (workspaces.size > max && ordered.length) {
         const [id] = ordered.shift();

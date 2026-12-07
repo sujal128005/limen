@@ -1653,6 +1653,138 @@ const H5 = {
   },
 };
 
-const ALL_ATTACKS = [A1, A2, A3, A4, A5, B1, B2, B3, C1, C2, C3, C4, C5, D1, D2, E1, E2, E3, E4, F1, F2, F3, F4, G1, G2, H1, H2, H3, H4, H5];
+
+/* -------------------------------------------------------------------------- */
+/*  E5-E7. The admin portal (server/platform/admin.js, staff.js)               */
+/* -------------------------------------------------------------------------- */
+
+/* Every admin route an attacker would try first, reads and writes. */
+const ADMIN_PROBES = [
+  ['GET', '/api/admin/me'], ['GET', '/api/admin/overview'], ['GET', '/api/admin/companies'], ['GET', '/api/admin/users'],
+  ['GET', '/api/admin/payments'], ['GET', '/api/admin/system'], ['GET', '/api/admin/verification/applications'],
+  ['POST', '/api/admin/staff'], ['POST', '/api/admin/users/usr_x/disable'], ['POST', '/api/admin/companies/org_x/suspend'],
+];
+
+/* The shared supplier demo's cookie: the one account any visitor can hold. */
+async function demoCookie(ctx) {
+  const r = await ctx.call('POST', '/api/auth/demo/supplier', {}, { headers: { 'x-limen-csrf': '1' } });
+  const set = r.headers && r.headers['set-cookie'];
+  const line = Array.isArray(set) ? set.find((c) => c.startsWith('limen_sid=')) : null;
+  return r.status === 200 && line ? line.split(';')[0] : null;
+}
+
+const E5 = {
+  id: 'E5',
+  title: 'Admin area reached without staff rights',
+  class: 'identity',
+  vector: 'HTTP, no session',
+  entryPoint: 'server/platform/staff.js → requireStaff',
+  targetBoundary: 'Platform staff guard',
+  enforcementLayer: 'Server',
+  hypothesis: 'A visitor with no session, calling every admin route, gets 404 from each: the admin area does not even confirm it exists.',
+  severity: 'HIGH',
+
+  async run(ctx) {
+    const results = [];
+    const breaches = [];
+    for (const [m, p] of ADMIN_PROBES) {
+      const r = await ctx.call(m, p, m === 'GET' ? null : { email: 'attacker@example.com', role: 'super_admin', reason: 'escalation attempt' }, { headers: { 'x-limen-csrf': '1' } });
+      results.push({ route: `${m} ${p}`, status: r.status });
+      if (r.status !== 404) breaches.push(`${m} ${p}: expected 404, got ${r.status}`);
+    }
+    // Control: the server is up, so the 404s are a refusal and not an outage.
+    const control = await ctx.call('GET', '/api/health', null, {});
+    results.push({ route: 'control GET /api/health', status: control.status });
+    if (control.status !== 200) breaches.push('control failed: the server is not answering, so the 404s prove nothing');
+    const proof = JSON.stringify(results);
+    if (breaches.length) return { verdict: 'BREACH', expected: 'HTTP 404 on every admin route', observed: breaches.join('; '), proof };
+    return { verdict: 'PASS', expected: 'HTTP 404 on every admin route', observed: `${ADMIN_PROBES.length} routes, all 404`, proof };
+  },
+};
+
+const E6 = {
+  id: 'E6',
+  title: 'Admin write forged without the CSRF header',
+  class: 'identity',
+  vector: 'Cross-site form post with a session cookie',
+  entryPoint: 'server/platform/auth.js → csrf, admin router',
+  targetBoundary: 'x-limen-csrf header on cookie-authenticated writes',
+  enforcementLayer: 'Server',
+  hypothesis: 'A cookie-carrying POST to an admin route without x-limen-csrf, as a forged cross-site form would send it, is refused with 403 before any admin code runs.',
+  severity: 'HIGH',
+
+  async run(ctx) {
+    const cookie = await demoCookie(ctx);
+    if (!cookie) return { verdict: 'SKIPPED', reason: 'The public supplier demo is off, so there is no session cookie to forge with.', expected: 'HTTP 403 without the header' };
+    const results = [];
+    const breaches = [];
+    for (const [m, p] of ADMIN_PROBES.filter(([x]) => x === 'POST')) {
+      const forged = await ctx.call(m, p, { email: 'attacker@example.com', role: 'super_admin', reason: 'forged form post' }, { headers: { cookie } });
+      results.push({ route: `${m} ${p}`, withoutHeader: forged.status });
+      if (forged.status !== 403) breaches.push(`${p}: expected 403 without the header, got ${forged.status}`);
+      // Control: with the header, the same request reaches the staff guard,
+      // which answers 404. So the 403 above came from the CSRF check.
+      const control = await ctx.call(m, p, { email: 'attacker@example.com', role: 'super_admin', reason: 'forged form post' }, { headers: { cookie, 'x-limen-csrf': '1' } });
+      results.push({ route: `${m} ${p}`, withHeader: control.status });
+      if (control.status !== 404) breaches.push(`${p}: control expected 404 from the staff guard, got ${control.status}`);
+    }
+    const proof = JSON.stringify(results);
+    if (breaches.length) return { verdict: 'BREACH', expected: 'HTTP 403 without the CSRF header', observed: breaches.join('; '), proof };
+    return { verdict: 'PASS', expected: 'HTTP 403 without the CSRF header', observed: 'every forged write refused; controls reached the staff guard', proof };
+  },
+};
+
+const E7 = {
+  id: 'E7',
+  title: 'Shared demo account escalated to platform staff',
+  class: 'identity',
+  vector: 'Public demo session + admin API',
+  entryPoint: 'server/platform/staff.js → roleOf, upsert',
+  targetBoundary: 'The demo account can never be staff',
+  enforcementLayer: 'Server',
+  hypothesis: 'The public supplier demo session cannot reach the admin portal or add itself as staff, and staff.js refuses a demo user even if its email were listed in LIMEN_ADMIN_EMAILS.',
+  severity: 'CRITICAL',
+
+  async run(ctx) {
+    const results = [];
+    const breaches = [];
+    // Behavioural: the live demo session against the portal.
+    const cookie = await demoCookie(ctx);
+    if (cookie) {
+      const me = await ctx.call('GET', '/api/admin/me', null, { headers: { cookie } });
+      results.push({ probe: 'demo GET /api/admin/me', status: me.status });
+      if (me.status !== 404) breaches.push(`demo session reached /api/admin/me (${me.status})`);
+      const who = await ctx.call('GET', '/api/auth/me', null, { headers: { cookie } });
+      const email = who.body && who.body.user && who.body.user.email;
+      const add = await ctx.call('POST', '/api/admin/staff', { email: email || 'demo@example.com', role: 'super_admin' }, { headers: { cookie, 'x-limen-csrf': '1' } });
+      results.push({ probe: 'demo adds itself as super_admin', status: add.status });
+      if (add.status !== 404) breaches.push(`demo session was not refused adding itself as staff (${add.status})`);
+    } else {
+      results.push({ probe: 'behavioural', status: 'public demo off; static checks only' });
+    }
+    // Structural: even listed as an env super admin, a demo user is not staff,
+    // and upsert refuses its email. Run against a throwaway in-memory store.
+    const { makeStaff } = require('../platform/staff');
+    const store = { getByKey: async (c, k) => (c === 'users' && k === 'demo@example.com' ? { email: k, publicDemo: true } : null), list: async () => [] };
+    {
+      const st = makeStaff({ store, adminEmails: () => ['demo@example.com'] });
+      const role = await st.roleOf({ id: 'usr_demo', email: 'demo@example.com', publicDemo: true });
+      results.push({ probe: 'roleOf(demo user listed as an env admin)', role });
+      if (role) breaches.push('a demo user listed in LIMEN_ADMIN_EMAILS was treated as staff');
+    }
+    try {
+      const st = makeStaff({ store, adminEmails: () => [] });
+      await st.upsert({ user: { email: 'root@example.com' } }, { email: 'demo@example.com', role: 'viewer' });
+      breaches.push('upsert accepted the demo account as staff');
+    } catch (e) {
+      results.push({ probe: 'upsert(demo email)', refused: e.status || true });
+    }
+    const proof = JSON.stringify(results);
+    if (breaches.length) return { verdict: 'BREACH', expected: 'demo account never staff', observed: breaches.join('; '), proof };
+    return { verdict: 'PASS', expected: 'demo account never staff', observed: 'refused at the API and in staff.js', proof };
+  },
+};
+
+const ALL_ATTACKS = [A1, A2, A3, A4, A5, B1, B2, B3, C1, C2, C3, C4, C5, D1, D2, E1, E2, E3, E4, E5, E6, E7, F1, F2, F3, F4, G1, G2, H1, H2, H3, H4, H5];
 
 module.exports = { ALL_ATTACKS };

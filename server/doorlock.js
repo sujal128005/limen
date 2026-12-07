@@ -111,10 +111,25 @@ function describeWait(ms) {
   return `${m} minute${m === 1 ? '' : 's'}`;
 }
 
+/*
+ * What the lock currently holds, for the admin portal's security page. Read
+ * only, and only what the map already has: the key (which names an email or
+ * an address), how many failures, and until when it is locked. In memory, so
+ * this instance since boot and nothing more.
+ */
+function snapshot(now = Date.now(), limit = 200) {
+  const out = [];
+  for (const [key, v] of attempts) {
+    if (now > v.expires && now > v.until) continue;
+    out.push({ key, failures: v.failures, lockedUntil: v.until > now ? new Date(v.until).toISOString() : null });
+  }
+  return out.sort((a, b) => b.failures - a.failures).slice(0, limit);
+}
+
 /** Test seam. Not used by the product. */
 function _reset() { attempts.clear(); }
 
 module.exports = {
-  check, fail, succeed, describeWait, lockFor, _reset,
+  check, fail, succeed, describeWait, lockFor, snapshot, _reset,
   FREE_ATTEMPTS, WINDOW_MS, MAX_LOCK_MS,
 };

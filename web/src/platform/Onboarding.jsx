@@ -768,7 +768,7 @@ export function ReviewDesk() {
   );
 }
 
-function ReviewOne({ id, onDecided }) {
+export function ReviewOne({ id, onDecided }) {
   const l = useLoad(`/api/admin/verification/applications/${id}`);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(null);
@@ -796,6 +796,7 @@ function ReviewOne({ id, onDecided }) {
       {['pending', 'in_review'].includes(v.status) && (
         <Card title="Decision">
               <Field label="Note to the applicant" hint="Required to reject. Say what to correct."><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} /></Field>
+          <ErrorBox error={err} />
           <div className="ob-foot-act"><Button variant="danger" busy={busy === 'rejected'} onClick={() => decide('rejected')}>Reject</Button><Button variant="primary" busy={busy === 'verified'} onClick={() => decide('verified')}>Approve company</Button></div>
         </Card>
       )}

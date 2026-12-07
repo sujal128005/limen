@@ -3886,6 +3886,32 @@ const workspaceOps = {
   },
 };
 
+/*
+ * What the admin portal may read about the running system. Every member is a
+ * read: the portal gets no handle on the chain, the contracts or the engine,
+ * only answers about them. Floors are reported as published or not, never as a
+ * number (see server/platform/admin.js).
+ */
+const systemInfo = {
+  chain: () => ({ mode: chain.mode || null, chainId: chain.chainId != null ? Number(chain.chainId) : null, ready: !!chain.escrow, addresses: { ...addresses } }),
+  engine: () => { const e = engine.status(); return { ready: !!e.ready, mode: e.mode, version: e.version, restarts: e.restarts }; },
+  async ready() {
+    const checks = { booted, chain: !!(chain.escrow), engine: engine.status().ready, store: false, platformStore: false };
+    try { await workspace.getStore().count(); checks.store = true; } catch (_) { /* reported */ }
+    try { await platform.store.count('orgs'); checks.platformStore = true; } catch (_) { /* reported */ }
+    return { ok: Object.values(checks).every(Boolean), checks };
+  },
+  async supplierScore(supplierId) {
+    const wallet = supplierWallets[supplierId];
+    if (!wallet || !chain.registry) return null;
+    return Number(await chain.registry.scoreOf(wallet));
+  },
+  async floorPublished(org) {
+    const f = await chainOps.readFloor(org);
+    return !!(f && f.active);
+  },
+};
+
 platform.mount(app);
 
 /*
@@ -3913,7 +3939,7 @@ if (require('fs').existsSync(dist)) {
   app.use(express.static(dist, { index: false, maxAge: '1h', setHeaders: (res, p) => { if (/[\/]assets[\/]/.test(p)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
   // Pages the app knows answer 200; anything else gets the same page with a
   // real 404 status, so a mistyped link is not indexed as content.
-  const KNOWN_PAGE = /^\/(|app|account|login|signup|forgot-password|reset-password|verify-email|invite|privacy|terms|onboarding\/status|admin\/verification|supplier(\/.*)?|settings(\/.*)?)$/;
+  const KNOWN_PAGE = /^\/(|app|account|login|signup|forgot-password|reset-password|verify-email|invite|privacy|terms|onboarding\/status|admin(\/(verification|companies(\/[A-Za-z0-9_\-]+)?|users(\/[A-Za-z0-9_\-]+)?|purchases(\/[A-Za-z0-9_\-]+)?|suppliers|payments|analytics|audit|security|system))?|supplier(\/.*)?|settings(\/.*)?)$/;
   app.get('*', (req, res) => res.status(KNOWN_PAGE.test(req.path) ? 200 : 404).sendFile(path.join(dist, 'index.html')));
 }
 
@@ -4012,7 +4038,7 @@ async function boot() {
    * approved on first use instead, in chain.buyerFor, so a workspace nobody
    * visits costs nothing.
    */
-  await platform.init({ chain: chainOps, workspace: workspaceOps });
+  await platform.init({ chain: chainOps, workspace: workspaceOps, system: systemInfo });
   /* A database written by the dollar-priced version is brought forward once,
      before anything reads it. See server/upgrade.js. */
   await upgradeToRupees({ store: workspace.getStore(), platform });

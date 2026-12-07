@@ -322,10 +322,11 @@ function create({ url, pg, ssl } = {}) {
     /* Every workspace, for the boot-time upgrade in server/upgrade.js. Bounded
        by MAX_WORKSPACES through prune, so reading them all is cheap. */
     async scanWorkspaces(limit = 5000) {
-      const r = await q('SELECT id, company_id, state FROM workspaces ORDER BY updated_at LIMIT $1', [limit]);
+      const r = await q('SELECT id, company_id, state, updated_at FROM workspaces ORDER BY updated_at LIMIT $1', [limit]);
       return r.rows.map((row) => ({
         id: row.id,
         companyId: row.company_id || null,
+        updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
         state: typeof row.state === 'string' ? JSON.parse(row.state) : row.state,
       }));
     },
@@ -658,11 +659,19 @@ function create({ url, pg, ssl } = {}) {
     async prune(max) {
       const n = await this.count();
       if (n <= max) return 0;
-      const doomed = await q(
-        'SELECT id FROM workspaces ORDER BY updated_at ASC, id ASC LIMIT $1',
-        [n - max]
-      );
-      const ids = doomed.rows.map((r) => r.id);
+      /*
+       * SECURITY / DATA-LOSS FIX (docs/ISSUES_REPORT.md): account companies'
+       * workspaces (company_id org_...) are never evicted, only demo ones. See
+       * the memory adapter for the reasoning.
+       */
+      // Filtered here rather than in SQL: LIKE escaping and string functions
+      // differ between Postgres and the in-memory engine the tests use, and the
+      // table is bounded by MAX_WORKSPACES, so reading its ids is cheap.
+      const rows = await q('SELECT id, company_id FROM workspaces ORDER BY updated_at ASC, id ASC');
+      const ids = rows.rows
+        .filter((r) => !String(r.company_id || '').startsWith('org_'))
+        .slice(0, n - max)
+        .map((r) => r.id);
       if (!ids.length) return 0;
       const holes = ids.map((_, i) => `$${i + 1}`).join(', ');
       /*

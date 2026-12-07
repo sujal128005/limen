@@ -39,6 +39,8 @@ const S = require('./secure');
    a database read on every request. */
 const { makeOnboarding, isVerified } = require('./onboarding');
 const { makeSms } = require('./sms');
+const { makeStaff } = require('./staff');
+const { makeAdmin } = require('./admin');
 
 const ACCOUNT_PREFIX = 'org_';
 
@@ -49,6 +51,10 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
   const catalogue = makeCatalogue({ store });
   let chainOps = null;
   let workspaceOps = null;
+  /* Read-only facts about the running system (chain, engine, readiness), from
+     index.js, for the admin portal. Never a way to change any of them. */
+  let systemInfo = null;
+  const staff = makeStaff({ store });
   const fundAccounts = new Map();
   const supplierOrgCache = new Map();
 
@@ -108,6 +114,15 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
   const onboarding = makeOnboarding({
     store, auth, activity, mailer, taxonomy, onOrgCreated, onCatalogueChanged,
     sms: makeSms(), gemini: (() => { try { return require('../google/gemini'); } catch (_) { return null; } })(),
+    staff,
+  });
+
+  /* ------------------------------------------------------- admin portal */
+  const admin = makeAdmin({
+    store, auth, activity, staff, mailer, payments,
+    getWorkspaceStore: () => workspace.getStore(),
+    getSystem: () => systemInfo,
+    onCatalogueChanged,
   });
 
   /* --------------------------------------------------------- binding */
@@ -238,9 +253,10 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
 
   /* ---------------------------------------------------------- lifecycle */
 
-  async function init({ chain: ops, workspace: wsOps }) {
+  async function init({ chain: ops, workspace: wsOps, system }) {
     chainOps = ops;
     workspaceOps = wsOps;
+    systemInfo = system || null;
     await store.init();
     catalogue.captureBase();
     await catalogue.sync();
@@ -261,6 +277,10 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
     app.use('/api/auth', auth.router);
     app.use('/api/onboarding', onboarding.router);
     app.use('/api/admin/verification', onboarding.admin);
+    // Next to the reviewer routes, not instead of them. Anything the reviewer
+    // router does not answer falls through to here, and anything this router
+    // does not answer is a 404 for everybody.
+    app.use('/api/admin', admin.router);
     app.use('/api/org', org.router);
     app.use('/api/sp', supplier.router);
     app.get('/api/platform/health', async (req, res) => {
@@ -282,7 +302,7 @@ function createPlatform({ identity, workspace, payments, taxonomy, store: givenS
   }
 
   return {
-    store, auth, activity, catalogue, mailer, onboarding,
+    store, auth, activity, catalogue, mailer, onboarding, staff, admin,
     init, mount, middleware, bindActor, registerPortalSuppliers, onCatalogueChanged, projectPurchase,
     flush: async () => { await Promise.all([...queues.values()]); },
     ACCOUNT_PREFIX,

@@ -88,6 +88,14 @@ function publicOrg(o) {
   };
 }
 
+/*
+ * Whether a company can be acted for right now. 'closed' is the existing end
+ * state (upgrade.js retires duplicate suppliers with it). `suspension` is set
+ * by platform staff (admin.js) and is reversible: the company and everything in
+ * it stays exactly as it was, but nobody can act for it until it is lifted.
+ */
+const orgActive = (o) => !!o && o.status !== 'closed' && !o.suspension;
+
 function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplierDemo }) {
   /* ------------------------------------------------------ session store */
 
@@ -131,7 +139,7 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     for (const m of ms) {
       if (m.status !== 'active') continue;
       const org = await store.get('orgs', m.orgId);
-      if (org && org.status !== 'closed') out.push({ membership: m, org });
+      if (orgActive(org)) out.push({ membership: m, org });
     }
     return out;
   }
@@ -160,6 +168,9 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
         membership = await store.getByKey('memberships', `${session.orgId}:${user.id}`);
         if (membership && membership.status === 'active') org = await store.get('orgs', session.orgId);
         else membership = null;
+        // A suspended or closed company stops working at once, mid-session,
+        // not at the member's next sign-in.
+        if (org && !orgActive(org)) { org = null; membership = null; }
       }
       if (now - session.lastSeenAt > TOUCH_EVERY_MS) {
         session.lastSeenAt = now;
@@ -223,6 +234,14 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     if (!account) return { signedIn: false };
     const list = await membershipsOf(account.user.id);
     const { org, membership } = account;
+    // Companies this person belongs to that are suspended, so the app can say
+    // why they are missing rather than showing an empty account.
+    const suspended = [];
+    for (const m of await store.list('memberships', { refId: account.user.id, limit: 200 })) {
+      if (m.status !== 'active') continue;
+      const o = await store.get('orgs', m.orgId);
+      if (o && o.suspension && o.status !== 'closed') suspended.push({ id: o.id, name: o.name });
+    }
     return {
       signedIn: true,
       user: publicUser(account.user),
@@ -234,6 +253,7 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
       } : null,
       orgs: list.map(({ org: o, membership: m }) => ({ ...publicOrg(o), role: m.role, desk: m.desk || null })),
       desk: deskTokenFor(account),
+      ...(suspended.length ? { suspendedOrgs: suspended } : {}),
     };
   }
 
@@ -271,6 +291,12 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     // Companies register through the verified application (onboarding.js). This
     // one-step route skips verification, so it exists only for development.
     if (isProd() && process.env.LIMEN_QUICK_SIGNUP !== 'true') throw httpError(410, 'Register your company through the application form.');
+    /* SECURITY FIX (docs/ISSUES_REPORT.md): a company made here has no
+       verification record, which isVerified() reads as verified. Outside
+       production it was open to anyone, so a deployment without
+       NODE_ENV=production let any visitor skip company verification. Now it
+       answers requests made on this machine only, unless explicitly enabled. */
+    if (!isProd() && process.env.LIMEN_QUICK_SIGNUP !== 'true' && !isLocalRequest(req)) throw httpError(410, 'Register your company through the application form.');
     const b = req.body || {};
     const email = cleanEmail(b.email);
     const name = cleanText(b.name, 80);
@@ -317,6 +343,20 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
       to: user.email, orgId, kind: 'verify',
       subject: 'Confirm your email for Limen',
       text: `Hello ${user.name},\n\nConfirm your email address to finish setting up your account:\n${mailer.url(`/verify-email?token=${token}`)}\n\nThe link works for three days. If you did not sign up, ignore this message.`,
+    });
+  }
+
+  /* The reset email. Also sent by support staff (admin.js) on a user's behalf:
+     staff can send the link, never set or see a password. */
+  async function sendReset(user) {
+    const token = S.newToken();
+    await store.insert('tokens', {
+      id: S.newId('tok'), tokenHash: S.hashToken(token), kind: 'reset', userId: user.id,
+      expiresAt: Date.now() + 60 * 60 * 1000, usedAt: null,
+    });
+    await mailer.send({
+      to: user.email, kind: 'reset', subject: 'Reset your Limen password',
+      text: `Hello ${user.name},\n\nSomebody asked to reset the password for this account. If it was you, use this link within an hour:\n${mailer.url(`/reset-password?token=${token}`)}\n\nIf it was not you, ignore this message. Your password has not changed.`,
     });
   }
 
@@ -371,9 +411,10 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     const orgId = String((req.body || {}).orgId || '');
     const m = await store.getByKey('memberships', `${orgId}:${a.user.id}`);
     if (!m || m.status !== 'active') throw httpError(404, 'You are not a member of that company.');
+    const org = await store.get('orgs', orgId);
+    if (!orgActive(org)) throw httpError(403, 'This company is suspended. Contact Limen support.');
     a.session.orgId = orgId;
     await store.put('sessions', a.session);
-    const org = await store.get('orgs', orgId);
     res.json(await describe({ ...a, org, membership: m }));
   }));
 
@@ -405,17 +446,7 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     throttle(`forgot:${req.ip}`);
     doorlock.fail(`forgot:${req.ip}`);
     const user = EMAIL.test(email) ? await store.getByKey('users', email) : null;
-    if (user && !user.disabledAt && !user.publicDemo) {
-      const token = S.newToken();
-      await store.insert('tokens', {
-        id: S.newId('tok'), tokenHash: S.hashToken(token), kind: 'reset', userId: user.id,
-        expiresAt: Date.now() + 60 * 60 * 1000, usedAt: null,
-      });
-      await mailer.send({
-        to: user.email, kind: 'reset', subject: 'Reset your Limen password',
-        text: `Hello ${user.name},\n\nSomebody asked to reset the password for this account. If it was you, use this link within an hour:\n${mailer.url(`/reset-password?token=${token}`)}\n\nIf it was not you, ignore this message. Your password has not changed.`,
-      });
-    }
+    if (user && !user.disabledAt && !user.publicDemo) await sendReset(user);
     res.json({ ok: true, message: 'If that email has an account, a reset link is on its way.' });
   }));
 
@@ -535,6 +566,7 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
     const b = req.body || {};
     const inv = await store.getByKey('invites', S.hashToken(String(b.token || '')));
     if (!inv || inv.acceptedAt || inv.revokedAt || inv.expiresAt < Date.now()) throw httpError(404, 'This invitation has expired or was already used.');
+    if (!orgActive(await store.get('orgs', inv.orgId))) throw httpError(403, 'This company is suspended, so it cannot add people right now.');
     let user = await store.getByKey('users', inv.email);
     if (user) {
       // An existing account joins by proving it is them: signed in as that
@@ -594,7 +626,15 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
 
   /* Development only: read what would have been emailed. */
   r.get('/dev/outbox', wrap(async (req, res) => {
-    if (isProd()) throw httpError(404, 'Not found.');
+    /*
+     * SECURITY FIX (see docs/ISSUES_REPORT.md). Outside production the outbox
+     * keeps live links, reset links included, and this route had no sign-in.
+     * A deployment that forgot NODE_ENV=production (the Render blueprint does
+     * not set it) therefore let anybody request a reset for any email and read
+     * the link back here. Now it also has to be a direct connection from this
+     * machine: no proxy hop, so a hosted instance never serves it.
+     */
+    if (isProd() || !isLocalRequest(req)) throw httpError(404, 'Not found.');
     const to = cleanEmail(req.query.to);
     const rows = await store.list('outbox', to ? { refId: to, limit: 20 } : { limit: 20 });
     res.json(rows.map(({ _version, ...m }) => m));
@@ -603,8 +643,17 @@ function makeAuth({ store, mailer, audit, identity, onOrgCreated, ensureSupplier
   return {
     router: r, middleware, csrf, requireUser, requireOrg, requireCan, describe,
     revokeAllFor, revokeSession, createSession, publicOrg, publicUser, httpError, wrap,
-    COOKIE, parseCookies,
+    COOKIE, parseCookies, sendVerification, sendReset, orgActive,
   };
 }
 
-module.exports = { makeAuth, publicOrg, publicUser, httpError, parseCookies, cookieHeader, COOKIE };
+/* A request made on this machine, straight to the socket. Read from the socket
+   rather than req.ip: with `trust proxy` on, req.ip comes from a header the
+   client writes. A request through any proxy carries X-Forwarded-For. */
+function isLocalRequest(req) {
+  const addr = String((req.socket && req.socket.remoteAddress) || '');
+  const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  return loopback && !req.headers['x-forwarded-for'] && !req.headers['forwarded'];
+}
+
+module.exports = { makeAuth, publicOrg, publicUser, httpError, parseCookies, cookieHeader, COOKIE, orgActive, isLocalRequest };

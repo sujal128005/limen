@@ -56,6 +56,9 @@ const INDEX = {
   // Company registrations (onboarding.js): a draft is found by its cookie token.
   applications:  (r) => ({ orgId: r.orgId || null, refId: r.status || null, key: r.tokenHash || null }),
   kyc_files:     (r) => ({ orgId: r.orgId || null, refId: r.applicationId, key: null }),
+  // Platform staff (staff.js): one row per person, found by email. Not tied to
+  // any company, so orgId is null; refId is the staff role, for counting.
+  staff:         (r) => ({ orgId: null, refId: r.role || null, key: r.email ? r.email.toLowerCase() : null }),
 };
 
 function indexOf(collection, rec) {

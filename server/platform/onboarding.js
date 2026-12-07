@@ -94,7 +94,7 @@ function magicType(buf) {
   return null;
 }
 
-function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated, onCatalogueChanged, sms, gemini }) {
+function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated, onCatalogueChanged, sms, gemini, staff }) {
   const wrap = auth.wrap;
   const r = express.Router();
   const captcha = makeCaptcha();
@@ -630,15 +630,16 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
 
   /* ------------------------------------------------------------- reviewers */
 
-  const admins = () => String(process.env.LIMEN_ADMIN_EMAILS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  function requireReviewer(req) {
-    const a = auth.requireUser(req);
-    if (!admins().includes(String(a.user.email).toLowerCase())) throw httpError(404, 'Not found.');
-    const mfaOk = a.user.mfa && a.user.mfa.enabledAt;
-    if (!mfaOk && !(process.env.NODE_ENV !== 'production' && process.env.LIMEN_REVIEWER_MFA === 'false')) {
-      throw httpError(403, 'Turn on two-step sign-in in your account settings to review companies.');
-    }
-    return a;
+  /*
+   * Who may review. This used to read LIMEN_ADMIN_EMAILS directly; it now asks
+   * the platform staff guard (staff.js), which still treats every email in
+   * LIMEN_ADMIN_EMAILS as a super admin, so existing reviewers need no setup,
+   * and also admits staff with the reviewer role. Same answers as before: 404
+   * to anyone who is not staff (now including a signed-out visitor, which used
+   * to get 401 and so learned the route existed), 403 without two-step sign-in.
+   */
+  async function requireReviewer(req) {
+    return staff.requireStaff(req, 'verification.review');
   }
 
   const admin = express.Router();
@@ -648,7 +649,7 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
   });
 
   admin.get('/applications', wrap(async (req, res) => {
-    requireReviewer(req);
+    await requireReviewer(req);
     const orgs = (await store.list('orgs', { limit: 5000 })).filter((o) => o.kyb && o.kyb.applicationId);
     const rank = { in_review: 0, pending: 1, rejected: 2, verified: 3 };
     res.json(orgs.map((o) => ({
@@ -659,7 +660,7 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
   }));
 
   admin.get('/applications/:orgId', wrap(async (req, res) => {
-    requireReviewer(req);
+    await requireReviewer(req);
     const org = await store.get('orgs', req.params.orgId);
     if (!org || !org.kyb || !org.kyb.applicationId) throw httpError(404, 'No such application.');
     const app = await store.get('applications', org.kyb.applicationId);
@@ -667,7 +668,7 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
   }));
 
   admin.get('/applications/:orgId/files/:fileId', wrap(async (req, res) => {
-    requireReviewer(req);
+    await requireReviewer(req);
     const f = await store.get('kyc_files', req.params.fileId);
     if (!f || f.orgId !== req.params.orgId) throw httpError(404, 'No such document.');
     res.setHeader('content-type', f.type);
@@ -678,16 +679,21 @@ function makeOnboarding({ store, auth, activity, mailer, taxonomy, onOrgCreated,
   }));
 
   admin.post('/applications/:orgId/decision', wrap(async (req, res) => {
-    const a = requireReviewer(req);
+    const a = await requireReviewer(req);
     const org = await store.get('orgs', req.params.orgId);
     if (!org || !org.kyb) throw httpError(404, 'No such application.');
     const decision = req.body && req.body.decision;
     if (!['verified', 'rejected'].includes(decision)) throw fail('Choose approve or reject.');
     const note = clean(req.body.note, 500);
     if (decision === 'rejected' && note.length < 10) throw fail('Give the applicant a reason, at least a sentence.');
+    // Nobody verifies a company they belong to.
+    const own = await store.getByKey('memberships', `${org.id}:${a.user.id}`);
+    if (own && own.status === 'active') throw httpError(403, 'You are a member of this company, so another reviewer must decide.');
     org.kyb = { ...org.kyb, status: decision, decidedAt: new Date().toISOString(), decidedBy: a.user.name, note: note || null };
-    await store.put('orgs', org);
+    // Optimistic: two reviewers deciding at once get a 409, not a silent overwrite.
+    await store.put('orgs', org, org._version);
     await activity.record(org.id, { user: a.user, action: `company.verification.${decision}`, detail: { note } });
+    await activity.record('platform', { user: a.user, action: `admin.verification.${decision}`, target: org.id, detail: { note, staffRole: a.staff && a.staff.role } });
     const app = await store.get('applications', org.kyb.applicationId);
     await notifyDecision(org, app);
     if (decision === 'verified' && onCatalogueChanged) await onCatalogueChanged();

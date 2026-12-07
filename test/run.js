@@ -68,6 +68,8 @@ process.env.LIMEN_DEMO_FLOAT = '0';
   // reuses the server the roles suite booted rather than starting a second chain.
   await require('./platform.test').run();
   await require('./onboarding.test').run();
+  // The admin portal. After onboarding, whose reviewer it extends.
+  await require('./admin.test').run();
   const failed = summary();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('\nFATAL', e); process.exit(1); });

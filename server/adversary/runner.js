@@ -44,6 +44,9 @@ function makeCall(base) {
             ...(ws ? { 'x-workspace': ws } : {}),
             ...(token ? { authorization: `Bearer ${token}` } : {}),
             ...(data ? { 'content-length': data.length } : {}),
+            // Extra headers (a cookie, the CSRF header) for the attacks that
+            // probe the account side rather than the desk tokens.
+            ...(o.headers || {}),
           },
         },
         (res) => {
@@ -54,7 +57,7 @@ function makeCall(base) {
             const ct = res.headers['content-type'] || '';
             let parsed = null;
             try { parsed = JSON.parse(raw); } catch (_) { parsed = { raw }; }
-            resolve({ status: res.statusCode, body: parsed, type: ct });
+            resolve({ status: res.statusCode, body: parsed, type: ct, headers: res.headers });
           });
         }
       );

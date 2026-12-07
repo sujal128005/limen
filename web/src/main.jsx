@@ -6,7 +6,7 @@ import { api, usePath, navigate, match, AccountContext } from './platform/core';
 import { ToastHost, Spinner } from './platform/ui';
 import { Login, Forgot, Reset, VerifyEmail, Invite, landingFor } from './platform/Auth';
 import { Privacy, Terms, NotFound } from './Legal';
-import { Onboarding, VerificationStatus, ReviewDesk } from './platform/Onboarding';
+import { Onboarding, VerificationStatus } from './platform/Onboarding';
 import { screenMode, RESPONSIVE_PATHS } from './screen';
 import { cookieNotice } from './consent';
 import { Shell } from './platform/Shell';
@@ -62,6 +62,18 @@ function DeskLoader() {
   return App ? <App /> : <div className="pf"><Spinner label="Opening the desk" /></div>;
 }
 
+/*
+ * The admin portal, loaded the same way and for the same reason as the desk:
+ * only on /admin paths, so no company user ever downloads it. Whether the
+ * signed-in person is staff is the portal's own first question.
+ */
+function AdminLoader() {
+  const [Admin, setAdmin] = useState(null);
+  useEffect(() => { import('./platform/admin/Layout').then((m) => setAdmin(() => m.default)); }, []);
+  return Admin ? <Admin /> : <div className="pf"><Spinner label="Opening the admin portal" /></div>;
+}
+const isAdminPath = (p) => p === '/admin' || p.startsWith('/admin/');
+
 const ROUTES = [
   ['/supplier', SupplierHome, 'supplier'],
   ['/supplier/opportunities', Opportunities, 'supplier'],
@@ -93,8 +105,8 @@ function Platform({ me, path }) {
   return <div className="pf-empty"><b>Page not found</b><a href={landingFor(me)}>Go home</a></div>;
 }
 
-const SIGNED_IN_PAGES = { '/onboarding/status': VerificationStatus, '/admin/verification': ReviewDesk };
-const KNOWN = (path) => path === '/' || path === '/app' || path === '/account' || !!PUBLIC[path] || !!SIGNED_IN_PAGES[path]
+const SIGNED_IN_PAGES = { '/onboarding/status': VerificationStatus };
+const KNOWN = (path) => path === '/' || path === '/app' || path === '/account' || !!PUBLIC[path] || !!SIGNED_IN_PAGES[path] || isAdminPath(path)
   || path === '/supplier' || path.startsWith('/supplier/') || path === '/settings' || path.startsWith('/settings/');
 
 function Root() {
@@ -137,6 +149,10 @@ function Root() {
 
   if (path === '/app') { window.location.replace(landingFor(me)); return null; }
   if (!KNOWN(path)) return <NotFound />;
+  if (isAdminPath(path)) {
+    if (!me.signedIn) { navigate(`/login?next=${encodeURIComponent(path)}`, { replace: true }); return null; }
+    return <AdminLoader />;
+  }
   if (SIGNED_IN_PAGES[path]) {
     if (!me.signedIn) { navigate(`/login?next=${encodeURIComponent(path)}`, { replace: true }); return null; }
     const Page = SIGNED_IN_PAGES[path];
